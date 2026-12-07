@@ -45,6 +45,8 @@ pub use larp_gpu::pipeline::{save_pipeline_cache, stacks_at_stall, wait_until_al
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.
 pub use larp_gpu::shader_replace;
+/// `larp precompile`: the pipelines made outside the game, before play.
+pub use larp_gpu::pipeline::precompile;
 
 /// The title's watchdog heartbeat is at `at`: it is fed while the title's
 /// threads wait for pipelines.
@@ -86,6 +88,3 @@ pub(crate) fn module() -> HleModule {
         ],
     }
 }
-
-/// Computes the experimental title-side HUD dimensions selected in settings.
-pub use larp_gpu::hud_layout::{enable_live, selected_edges, selected_virtual_size, set_active_virtual_size};

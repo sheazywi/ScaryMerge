@@ -2,34 +2,29 @@
 //!
 //! - `LARP_MFG_UNLOCKER=1` or `LARP_MFG_UNLOCKER_DLL=<path>`: loads MFG Unlocker (`winmm.dll`)
 //!   before the D3D12 device or Streamline initializes, unlocking DLSS Frame Generation / MFG
-//!   on RTX 30-series GPUs.
+//!   on RTX 30-series GPUs. The player supplies the DLL (a third party's; larp ships none).
+//!   `LARP_MFG_UNLOCKER=0`: a `winmm.dll` beside `larp.exe` is not loaded either (Windows'
+//!   own is), so the launcher's Off means off.
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
-//! - A `winmm.dll` proxy beside `larp.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
-//!   loaded here, first, by its full path, instead of while Windows starts the process (the
-//!   log and the run summary say which `winmm.dll` was loaded and from where).
+//! - A `winmm.dll` proxy beside `larp.exe` (larp.exe itself imports nothing of `winmm.dll`):
+//!   loaded here, first, by its full path (the log and the run summary say which `winmm.dll`
+//!   was loaded and from where).
 //! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
 //!   the above load, for mods that only start in a host program they know.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static MFG_LOADED: AtomicBool = AtomicBool::new(false);
-
-pub fn mfg_loaded() -> bool {
-    MFG_LOADED.load(Ordering::Relaxed)
-}
-
 #[cfg(windows)]
 fn load_library(path: &Path) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    // SAFETY: NUL-terminated UTF-16 path.
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    // SAFETY: NUL-terminated UTF-16 path. The altered search finds a mod's own
+    // libraries in its folder (an .asi that imports the script hook beside it).
+    let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if handle.is_null() {
         Err(unsafe { GetLastError() })
     } else {
@@ -54,13 +49,17 @@ fn find_mfg_dll() -> Option<PathBuf> {
         return None;
     }
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            candidates.push(bin_dir.join("mfg").join("winmm.dll"));
-            if let Some(root) = bin_dir.parent() {
-                candidates.push(root.join("mfg").join("winmm.dll"));
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        // Beside larp.exe, as the launcher says (also the proxy `load_winmm` loads).
+        candidates.push(bin_dir.join("winmm.dll"));
+        candidates.push(bin_dir.join("mfg").join("winmm.dll"));
+        if let Some(root) = bin_dir.parent() {
+            candidates.push(root.join("mfg").join("winmm.dll"));
         }
+        // GIMZZY's larp build's layout.
+        candidates.push(bin_dir.join("mfg").join("MFGUnlocker.dll"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         candidates.push(local.join("larp").join("mfg").join("winmm.dll"));
@@ -74,14 +73,15 @@ pub fn load_mfg() {
     let Some(dll) = find_mfg_dll() else {
         if std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
             tracing::warn!(
-                "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found in mfg\\, %LOCALAPPDATA%\\larp\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
+                "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found beside larp.exe, in bin\\mfg\\MFGUnlocker.dll, in mfg\\, %LOCALAPPDATA%\\larp\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
             );
+            eprintln!("MFG Unlocker: no winmm.dll beside larp.exe or in mfg; running without it.");
         }
         return;
     };
     match load_library(&dll) {
         Ok(()) => {
-            MFG_LOADED.store(true, Ordering::Relaxed);
+            larp_hle::dlss::mfg_unlocker(&dll.display().to_string());
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
             eprintln!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display());
         }
@@ -98,13 +98,13 @@ pub fn load_mods() {
         return;
     }
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(root) = bin_dir.parent() {
-                dirs.push(root.join("mods"));
-            }
-            dirs.push(bin_dir.join("mods"));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        if let Some(root) = bin_dir.parent() {
+            dirs.push(root.join("mods"));
         }
+        dirs.push(bin_dir.join("mods"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("larp").join("mods"));
@@ -128,11 +128,17 @@ pub fn load_mods() {
             })
             .collect();
         found.sort();
+        // A script hook that loads the .asi plugins beside it itself (Kerosene's larp
+        // zip: mods\ViceHook.dll, mods\Kerosene.asi): the hook alone, else each plugin
+        // would load before it, and twice.
+        if found.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ViceHook.dll"))) {
+            found.retain(|p| !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("asi")));
+        }
         for path in found {
-            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
-                if seen_names.insert(file_name) {
-                    dlls.push(path);
-                }
+            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase())
+                && seen_names.insert(file_name)
+            {
+                dlls.push(path);
             }
         }
     }
@@ -182,6 +188,15 @@ fn load_winmm(host_name: Option<&str>) {
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("winmm.dll")))
         .filter(|p| p.is_file());
+    let mut system = [0u16; 260];
+    // SAFETY: our own buffer and its length.
+    let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
+    let system = String::from_utf16_lossy(&system[..n as usize]);
+    // `LARP_MFG_UNLOCKER=0`: Windows' own by its full path, so that no later
+    // load by name (a library that imports it) picks the one beside larp.exe.
+    let refused = beside.is_some() && std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "0");
+    let beside = if refused { Some(PathBuf::from(&system).join("winmm.dll")) } else { beside };
+    let system = system.to_ascii_lowercase();
     let name = wide("winmm.dll".as_ref());
     // SAFETY: NUL-terminated name.
     let mut module = unsafe { GetModuleHandleW(name.as_ptr()) };
@@ -200,17 +215,18 @@ fn load_winmm(host_name: Option<&str>) {
     // SAFETY: our own buffer and its length.
     let n = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let path = String::from_utf16_lossy(&path[..n as usize]);
-    let mut system = [0u16; 260];
-    // SAFETY: our own buffer and its length.
-    let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
-    let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
     let is_system = path.to_ascii_lowercase().starts_with(&system);
     let kind = if is_system { "Windows' own" } else { "proxy beside larp" };
     let when = if already { "already loaded at startup" } else { "loaded now" };
     let host = host_name.map_or("real name".to_owned(), |n| format!("shown as {n}"));
     tracing::info!(path = %path, kind, when, host = %host, "winmm.dll");
     println!("mods           winmm.dll: {path} ({kind}, {when}); program {host} while it loaded");
-    if is_system && beside.is_some() {
+    if !is_system {
+        larp_hle::dlss::mfg_unlocker(&path);
+    }
+    if refused {
+        println!("mods           winmm.dll beside larp.exe left out (LARP_MFG_UNLOCKER=0)");
+    } else if is_system && beside.is_some() {
         tracing::warn!("a winmm.dll beside larp.exe exists, but Windows' own is the one loaded");
         println!("mods           winmm.dll beside larp.exe NOT in use: Windows' own was loaded first");
     }
