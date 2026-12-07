@@ -24,6 +24,61 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
+
+// `LARP_AUDIO_GAIN=<0.25..4>` (1: unchanged), from larp-dilih: every voice we decode (XMA, Opus
+// and converted PCM in `apu.rs`) is scaled, peaks past 0.75 of full scale bent softly toward it
+// ([`apply_gain`]) so a boost does not clip harshly. It is the voices' level, not the title's
+// mix: many loud voices boosted together can still reach full scale in the mix.
+// `LARP_AUDIO_REVERB=0` (on): the title's reverb (the DSP's wet-only convolutions, `dsp.rs`)
+// puts out silence; the dry sound is unchanged.
+
+/// `LARP_AUDIO_GAIN`'s value: 1 when unset or not a number, else within 0.25..=4.
+fn parse_gain(value: Option<&str>) -> f32 {
+    value
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|g| g.is_finite())
+        .map_or(1.0, |g| g.clamp(0.25, 4.0))
+}
+
+/// `x` (full scale 1) times `gain`; past 0.75 of full scale the result bends
+/// smoothly toward full scale (tanh, slope 1 at the bend), never past it.
+pub(crate) fn apply_gain(x: f32, gain: f32) -> f32 {
+    const KNEE: f32 = 0.75;
+    let y = x * gain;
+    let a = y.abs();
+    if a <= KNEE {
+        return y;
+    }
+    (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh()).copysign(y)
+}
+
+/// `LARP_AUDIO_GAIN`, `None` when it leaves the samples as they are.
+pub(crate) fn output_gain() -> Option<f32> {
+    static GAIN: OnceLock<Option<f32>> = OnceLock::new();
+    *GAIN.get_or_init(|| {
+        let gain = parse_gain(std::env::var("LARP_AUDIO_GAIN").ok().as_deref());
+        (gain != 1.0).then_some(gain)
+    })
+}
+
+/// `LARP_AUDIO_REVERB`: false when the title's reverb is turned off (`0`).
+pub(crate) fn reverb() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_AUDIO_REVERB").ok().is_none_or(|v| v.trim() != "0"))
+}
+
+#[cfg(test)]
+#[test]
+fn audio_gain_parses_and_clamps() {
+    assert_eq!(parse_gain(None), 1.0);
+    assert_eq!(parse_gain(Some(" 2.5 ")), 2.5);
+    assert_eq!(parse_gain(Some("9")), 4.0);
+    assert_eq!(parse_gain(Some("0")), 0.25);
+    assert_eq!(parse_gain(Some("NaN")), 1.0);
+    assert_eq!(parse_gain(Some("loud")), 1.0);
+    assert_eq!(apply_gain(0.5, 1.0), 0.5);
+    assert!(apply_gain(1.0, 4.0) <= 1.0);
+}
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 

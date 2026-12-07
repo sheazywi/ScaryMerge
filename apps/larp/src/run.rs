@@ -9,7 +9,7 @@ pub fn run(
     unimplemented: Unimplemented,
     strict: bool,
     execute: bool,
-    console: Option<Console>,
+    console: Console,
     stream_budget: Option<u64>,
     card_budget: Option<u64>,
     title_args: &[String],
@@ -53,6 +53,10 @@ pub fn run(
     // pipeline (`larp_gpu::pipeline`, "wait for every pipeline").
     if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
+        // And from a stall watcher while a wait of ours is open
+        // (`LARP_FEED_ON_STALL=report|1`, cnf-extras; unset: nothing).
+        larp_hle::stallfeed::our_waits_from(larp_hle::stallfeed::layer_waits);
+        larp_hle::stallfeed::start(heartbeat);
     }
     quiet_title_watchdog(image.base(), &prepared.original_hash);
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -60,6 +64,7 @@ pub fn run(
     // whole run (two blocks of 114.7 MB each for the title, in
     // physical memory: one run's memory map).
     drop(prepared);
+    drop(original);
     larp_hle::runtime::set_main_image(image.base());
     larp_hle::runtime::set_image_path(image.base(), exe);
     larp_hle::modules::kernel::set_title_args(exe, title_args);
@@ -86,11 +91,6 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
-    // The command line's console, else the one chosen in the settings menu
-    // (kept beside the settings file), else Series X.
-    let chosen = larp_hle::settings::chosen_console(&larp_hle::runtime::title().settings_file());
-    larp_hle::settings::console_from_command_line(console.is_some());
-    let console = console.unwrap_or(if chosen == Some(true) { Console::SeriesS } else { Console::SeriesX });
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,
@@ -135,44 +135,39 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
-    // and PC Keyboard key-cap prompts:
-    //   LARP_PROMPTS=auto (default), chosen once at start:
-    //     LARP_CONTROLS=mnk                      -> keyboard key caps
-    //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     LARP_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //     no controller at all                   -> keyboard key caps
-    //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   LARP_PROMPTS=xbox: keep stock Xbox prompts
+    // Button prompts (after gamingwithhomie/larp dfb445b01): PlayStation symbols (Cross / Circle /
+    // Square / Triangle / L1-R2 / Touchpad) or PC keyboard key caps.
+    //   LARP_PROMPTS=auto (default): PlayStation symbols if a DualSense/DS4 pad is connected
+    //   LARP_PROMPTS=playstation|ps|dualsense: PlayStation symbols
+    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: keyboard key caps
+    //   LARP_PROMPTS=xbox: the stock Xbox prompts
     {
+        use larp_game::prompts::Style;
         let prompts_env = std::env::var("LARP_PROMPTS").ok();
-        let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
-        let style = match env_lc.as_deref() {
+        let style = match prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("xbox") => None,
-            Some("playstation" | "ps" | "dualsense") => Some(larp_game::prompts::Style::PlayStation),
-            Some("keys" | "keycaps" | "keyboard" | "kb") => Some(larp_game::prompts::Style::KeyCaps),
-            _ => auto_prompt_style(),
+            Some("playstation" | "ps" | "dualsense") => Some(Style::PlayStation),
+            Some("keys" | "keycaps" | "keyboard" | "kb") => Some(Style::KeyCaps),
+            _ if larp_hle::modules::gameinput::playstation_pad_present() => Some(Style::PlayStation),
+            _ => None,
         };
-        if let Some(style) = style {
+        if let Some(style) = style
+            && let Some(b) = build
+        {
             let label = match style {
-                larp_game::prompts::Style::PlayStation => "PlayStation symbols",
-                larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
+                Style::PlayStation => "PlayStation symbols",
+                Style::KeyCaps => "Keyboard key caps",
             };
-            
-            if style == larp_game::prompts::Style::KeyCaps
-                && larp_hle::modules::gameinput::mouse::mnk_enabled()
+            // Key caps name the keys controls.ini binds (else the stand-in pad's).
+            if style == Style::KeyCaps
+                && let Some(keys) = larp_hle::modules::gameinput::prompt_keys()
             {
-                larp_game::prompts::use_bound_keys(
-                    larp_hle::modules::gameinput::mouse::bound_keys(),
-                );
+                larp_game::prompts::use_bound_keys(keys);
             }
-            
-            if let Some(b) = build {
-                match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
-                    Ok(()) => println!("prompts        {label}: hook placed"),
-                    Err(refused) => println!("prompts        {label}: {refused}"),
-                }
+            // SAFETY: the mapped image of this build, before the title runs.
+            match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                Ok(()) => println!("prompts        {label}: hook placed"),
+                Err(refused) => println!("prompts        {label}: {refused}"),
             }
         }
         larp_hle::modules::gameinput::install_dualsense_triggers();
@@ -216,7 +211,6 @@ pub fn run(
     } else if matches!(console, Console::SeriesS) {
         larp_hle::modules::d3d12x::set_default_present_cap(1920, 1080);
     }
-    drop(original);
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -231,10 +225,12 @@ pub fn run(
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
+    crate::hooks::range_allocator(&hash, image.base());
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
+    larp_hle::mouselook::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
     crate::hooks::reflex(&hash, image.base());
@@ -249,14 +245,15 @@ pub fn run(
     {
         crate::hud_virtual::configure_live(image.base(), image.base() + mode.reset_request, output);
     }
+    // The host card and what the layer does on it (`larp_gpu::vendor`); the upscaler's checks make the device anyway.
+    if let Some(line) = larp_hle::vendor::line() {
+        println!("gpu            {line}");
+    }
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
-    // The mouse on the world map (build 1.0.2.1 only), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { larp_hle::mapmouse::install(image.base()) };
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());
@@ -264,12 +261,20 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
-    // Direct 1:1 mouse camera (`LARP_MOUSE_CAMERA=direct`), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { larp_hle::mousehook::install(image.base()) };
-    // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // Last of the hooks in the title's code, so that its byte checks see
+    // what every other hook left: the record-set guard
+    // (`LARP_RECSET_GUARD=report|1`, cnf-extras; unset: nothing is changed).
+    // Only for the build the hook tables know; every byte relied on is
+    // compared first and nothing is placed on a difference.
+    // SAFETY: the image is mapped at its base, its size in bytes, and no
+    // title code runs yet.
+    unsafe {
+        larp_hle::recguard::install(
+            image.base(),
+            image.info().size_of_image as usize,
+            larp_game::hooks::hooks(&hash).is_some(),
+        )
+    };
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -455,8 +460,8 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     if crate::hooks::upscaler_mode(image.base(), &mode) {
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
-        // Each generator's answer: NGX's where DLSS's prepare made it
-        // ready, AMD's where its runtime loads (`larp_hle::ffx::prepare`).
+        // Each generator's answer: DLSS's where Streamline is set up,
+        // AMD's where its runtime loads (`larp_hle::ffx::prepare`).
         for line in larp_hle::dlssfg::prepare() {
             println!("dlss           {line}");
         }
@@ -786,7 +791,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
 /// elsewhere (stream-in, a long driver call) still trips it. In
-/// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
+/// an NVIDIA fork's every run on an RTX 5060 Laptop that ended at
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.

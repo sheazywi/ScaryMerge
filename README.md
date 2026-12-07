@@ -154,3 +154,22 @@ Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware te
 
 Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
 
+
+---
+
+## This is the merged build (larp + larp-dilih)
+
+This tree merges two forks of the same project: **larp** (this README, upstream `main` at `eb85fe3`)
+and **larp-dilih 1.2.3** (CNF's larp with the DropItLikeItsHot work and community fixes ported in).
+The merge base was upstream commit `459db13`; where both sides built the same thing, larp's version was kept.
+`MERGE-NOTES.md` lists every overlap decision and what was left out.
+
+- Taken over from larp-dilih: the launcher (`launcher/`, `scripts\build-launcher.ps1`), the `xtask` policy checks,
+  the no-vignette / screen-gradient / lens-flare post-processing switches, ray-tracing position fetch,
+  AVX2 BCPack decoding, the CPU sampler and thread pools (`cpus`), pipeline precompile, FidelityFX CAS,
+  `LARP_AUDIO_GAIN` / `LARP_AUDIO_REVERB`, card-wait and copy-scatter diagnostics, and its docs
+  (**[larp-dilih's full README](docs/larp-dilih-readme.md)**, with its switches and tester package notes).
+- Kept from larp where both implement it: keyboard and mouse, the F10 menu, XMA audio, the DirectStorage
+  cache, pipeline lists and warm-up, `mods\` MFG unlocker, frame generation (MVFG, Streamline).
+- **Shaders are not in this repository** (larp-dilih's asset policy, `docs/asset-policy.md`): the build reads
+  the replacement sources from the folder `LARP_SHADERS_DIR` names (the one holding `replace\`).

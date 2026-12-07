@@ -140,7 +140,13 @@ fn parallel_jobs() -> usize {
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    let shaders = repo.join("shaders");
+    // The replacement sources are not kept in the repository (docs/asset-policy.md):
+    // `LARP_SHADERS_DIR` names the local copy (the folder that holds `replace\`).
+    println!("cargo:rerun-if-env-changed=LARP_SHADERS_DIR");
+    let shaders = std::env::var_os("LARP_SHADERS_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo.join("shaders"));
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
     println!("cargo:rerun-if-changed={}", shaders.display());

@@ -111,6 +111,7 @@ pub mod host;
 mod lower;
 mod made;
 mod own_bits;
+mod postfx;
 mod rect;
 mod sampler;
 mod shader;
@@ -123,7 +124,7 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_uses_wave32, set_host_max_wave};
+pub use lower::{host_uses_wave32, pin_droppable, set_host_max_wave, set_host_min_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -174,6 +175,125 @@ pub fn loop_report() -> bool {
     })
 }
 
+/// Whether this process runs under Wine (ntdll exports `wine_get_version`), as `larp-gpu`'s
+/// `host::on_wine` tells: the AMD switches below were measured on Windows only.
+fn on_wine() -> bool {
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+            // SAFETY: plain lookups in ntdll, always loaded.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+                !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+/// AMD's PCI vendor id.
+const AMD: u32 = 0x1002;
+
+/// The host GPU's PCI vendor id (0x1002 AMD, 0x10DE NVIDIA, 0x8086 Intel; 0 not known): set by
+/// `larp-gpu` when the host device is made, before the first translation.
+static HOST_VENDOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tells the translator the host GPU's PCI vendor id, for the AMD switches below.
+pub fn set_host_vendor(id: u32) {
+    HOST_VENDOR.store(id, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The default of a switch for AMD's D3D12 shader compiler: what is asked (`1` / `0`), else on
+/// where the host GPU is AMD's on Windows (never measured under vkd3d-proton), off elsewhere.
+fn amd_default(asked: Option<bool>, vendor: u32, wine: bool) -> bool {
+    asked.unwrap_or(vendor == AMD && !wine)
+}
+
+/// A switch for AMD's compiler ([`amd_default`]); `asked` keeps what the environment says.
+fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
+    let asked = *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    });
+    amd_default(asked, HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
+}
+
+/// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
+/// branch whose other side leaves the loop) meets its iteration limit ([`loop_limit`]) in that
+/// branch and leaves through the loop's own exit, as a loop whose branch goes straight back
+/// already does, instead of returning from the program at the latch. That return inside each
+/// loop made AMD's compiler keep the values of the whole program live through its loops
+/// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
+/// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
+/// AMD cards on Windows (measured on an RX 7900 XT; [`amd_default`]); `0` / `1` say
+/// otherwise. Part of the translation: the shader cache keys on it ([`crate::SWITCHES`], and
+/// its value as this host takes it). Ported from cool_fox 6becc5fc2 (homie amd-test ca64b8f7f).
+pub fn loop_exit() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_LOOP_EXIT")
+}
+
+/// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
+/// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
+/// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
+/// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
+/// Exact: no instruction moves. On by default on AMD cards on Windows (measured on an RX
+/// 7900 XT; [`amd_default`]); `0` / `1` say otherwise. Part of the translation: the shader
+/// cache keys on it. Ported from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
+pub fn join_edges() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_JOIN_EDGES")
+}
+
+/// `LARP_MAD64_CARRY_DWORDS`: the carry out of `v_mad_u64_u32` (`r < c` unsigned, `r` the low
+/// 64 bits of `a * b + c`) compared dword by dword, high first. As one 64-bit compare AMD's
+/// D3D12 compiler answered wrong where the addend shares a register with the second factor
+/// (124 of 324 cases on an RX 7900 XT; WARP is right either way). Exact on every host; on by
+/// default on AMD cards ([`amd_default`]). Ported from DILIH 79c0c93f9.
+pub fn mad64_carry_dwords() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_MAD64_CARRY_DWORDS")
+}
+
+/// `LARP_I64_COMPARE_DWORDS`: `v_cmp_*_u64`/`_i64` compared dword by dword (the high dwords
+/// decide, equal ones leave it to the low dwords, unsigned), not as one 64-bit compare, which
+/// AMD's D3D12 compiler orders as if the dwords were swapped when the operands share a dword
+/// (an RX 9070, a gfx1036 iGPU and an R9700; WARP and NVIDIA are right). Exact on every host;
+/// on by default on AMD cards ([`amd_default`]). Ported from tomasoft/larp 1c7f13e89 (Tom
+/// Stefanou, after Victory-Nvidia-optimized).
+pub fn i64_compare_dwords() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_I64_COMPARE_DWORDS")
+}
+
+/// `LARP_BVH_FENCES`: in the console's ray-tracing structure builder (the programs that read a
+/// spilled user-data table, `crate::spill::is_spilled`), a device memory fence before each
+/// buffer or global atomic, so the node writes before it are seen by other groups first. On by
+/// default on AMD cards ([`amd_default`]; Belobug's AMD fork 72e748ea, Darner
+/// `builder_fences`, homie amd-test 63a8adf4b).
+pub fn bvh_fences() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_BVH_FENCES")
+}
+
+#[cfg(test)]
+#[test]
+fn amd_switches_default_on_amd_windows_only() {
+    assert!(amd_default(None, AMD, false));
+    assert!(!amd_default(None, AMD, true));
+    assert!(!amd_default(None, 0x10DE, false));
+    assert!(!amd_default(None, 0x8086, false));
+    assert!(!amd_default(None, 0, false));
+    assert!(amd_default(Some(true), 0x10DE, false));
+    assert!(!amd_default(Some(false), AMD, false));
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
@@ -193,7 +313,12 @@ pub fn loop_report() -> bool {
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+    let all = *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()));
+    // A program [`by_hash`]'s `OPT_PASSES` names: held to its entry's passes too.
+    match by_hash::opt_passes_of(by_hash::current_hash()) {
+        Some(passes) => all & passes,
+        None => all,
+    }
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
@@ -327,6 +452,21 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let first = translate_for_host(container);
+    // A host whose widest waves are 64 lanes (AMD RDNA) runs waves of 32 too: a program
+    // that does not translate for 64 lanes is translated once more with the forms for 32
+    // lanes, the ones tested on NVIDIA. Every program that translates stays as it was.
+    if matches!(first, Err(ShaderError::Unsupported { .. })) && lower::host_runs_wave64() && !host_uses_wave32() {
+        if let Ok(shader) = lower::with_forced_wave32(|| translate_for_host(container)) {
+            return Ok(shader);
+        }
+    }
+    first
+}
+
+/// [`translate`] with the forms of the host's wave size (or those [`lower::with_forced_wave32`]
+/// asks for).
+fn translate_for_host(container: &[u8]) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
     let native = translated_program(&c)?;
@@ -340,6 +480,19 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
         }
     }
     translate_built(&c, &native, &p)
+}
+
+/// [`translate`] as the retry after the host refused the program's pipeline: the same
+/// translation, bindings and all, without the `WaveSize` pin where every host wave has that
+/// size anyway ([`pin_droppable`]), so the pin cannot be what a driver refuses. The same
+/// bytes as [`translate`]'s where nothing is left out.
+pub fn translate_conservative(container: &[u8]) -> Result<HostShader, ShaderError> {
+    conservatively(|| translate(container))
+}
+
+/// Runs `f` (translations on this thread) as [`translate_conservative`] translates.
+pub fn conservatively<R>(f: impl FnOnce() -> R) -> R {
+    lower::with_unpinned(f)
 }
 
 /// [`translate`] of a pixel program's container, as the variant that takes the
@@ -400,7 +553,7 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
     let dxil = c
         .part(FourCC::DXIL)
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -411,7 +564,9 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
         .ok_or(ShaderError::Unsupported {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
-        })
+        })?;
+    native.postfx = postfx::words_for(c.raw, &native);
+    Ok(native)
 }
 
 /// Whether [`translate`] of `container` can differ between builds with and without the
@@ -518,14 +673,14 @@ pub fn emit(
 ) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: emit");
     ir::with_gone(by_hash::stripped_gone(c), || {
-        match emit_forms(c, native, p, st, io, res) {
+        ir::with_loops_open(by_hash::loops_open(c), || match emit_forms(c, native, p, st, io, res) {
             // A descriptor only measured: once more with eight-dword loads taken for 2D
             // images ([`lower::with_measured_descriptors`]).
             Err(ShaderError::Unsupported { what, .. }) if what == lower::ONLY_DATA => {
                 lower::with_measured_descriptors(|| emit_forms(c, native, p, st, io, res))
             }
             r => r,
-        }
+        })
     })
 }
 
@@ -561,6 +716,30 @@ fn emit_forms(
         }
     }
     let original = emit_program(c, native, p, st, io, res);
+    // A console wave64 compute program on a host that runs the console's waves (64 lanes,
+    // AMD) refused where not every lane runs: once more without its early-outs, then
+    // without its skips, as the 32-lane forms below do. Both forms are the program as it
+    // is (EXEC still masks every vector instruction and effect, and a wave with no lane
+    // left walks the region inert), so the cross-lane code then sits where every lane
+    // runs. Only for programs that do not translate otherwise; every other program's
+    // translation stays as it was. Without this, such programs (16-bit wave sums under a
+    // per-lane branch, lane masks read as data) were dropped on such a host.
+    if !host_uses_wave32()
+        && native.stage == HwStage::Cs
+        && native.wave64
+        && matches!(&original, Err(ShaderError::Unsupported { what, .. }) if lower::needs_every_lane(what))
+    {
+        for form in [ir::without_early_outs(p), ir::without_skips(p, false), ir::without_skips(p, true)] {
+            let Some(p) = form else { continue };
+            let Ok(st) = structure::structure(&p) else { continue };
+            let Ok(io) = io::raise(&p, native) else { continue };
+            let Ok(res) = resource::track(&p, &native.layout, native.stage, Some(&st)) else { continue };
+            let again = emit_program(c, native, &p, &st, &io, &res);
+            if again.is_ok() {
+                return again.map(|(shader, _)| shader);
+            }
+        }
+    }
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
     // lane runs: once more with its early-outs left out
@@ -626,12 +805,10 @@ fn emit_forms(
             }
         }
         let forms = [form(ir::without_early_outs(p)), form(ir::without_skips(p, false))];
-        for f in &forms {
-            if let Some((p, st, io, res)) = f {
-                let again = emit_program(c, native, p, st, io, res);
-                if done(&again) {
-                    return again.map(|(shader, _)| shader);
-                }
+        for (p, st, io, res) in forms.iter().flatten() {
+            let again = emit_program(c, native, p, st, io, res);
+            if done(&again) {
+                return again.map(|(shader, _)| shader);
             }
         }
         // exact first: each host wave on its own where that is exact (the idiom, every
@@ -690,12 +867,10 @@ fn emit_forms(
         }
         if !exact_only {
             // Last: every mask and lane read per host wave.
-            for f in &forms {
-                if let Some((p, st, io, res)) = f {
-                    let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
-                    if done(&local) {
-                        return local.map(|(shader, _)| shader);
-                    }
+            for (p, st, io, res) in forms.iter().flatten() {
+                let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
+                if done(&local) {
+                    return local.map(|(shader, _)| shader);
                 }
             }
             let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));

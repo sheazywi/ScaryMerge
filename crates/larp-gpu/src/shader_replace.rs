@@ -198,6 +198,11 @@ struct Interface {
     samplers: Vec<([u32; 4], bool)>,
 }
 
+/// The 6.10 variants of the replacements (`crate::posfetch`, `LARP_RT_POSITION_FETCH=1`): the
+/// usable files of [`variants_folder`], read at [`open`] with the switch. Used in place of the
+/// folder's own while position fetch is on.
+static VARIANTS: OnceLock<HashMap<(ReplacementHash, &'static str), File>> = OnceLock::new();
+
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let hash = ReplacementHash::parse(hash)?;
@@ -211,14 +216,22 @@ fn pick_heap_variant(file: &File) -> Option<&File> {
     Some(file)
 }
 
-/// The usable file for program `hash` of `stage`.
+/// The usable file for program `hash` of `stage`: its 6.10 variant while position fetch is
+/// on and there is one, else the folder's.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
+    if crate::posfetch::on() {
+        let key = (ReplacementHash::parse(hash)?, STAGES.iter().find(|s| s.0 == stage)?.0);
+        if let Some(variant) = VARIANTS.get().and_then(|v| v.get(&key)) {
+            return pick_heap_variant(variant);
+        }
+    }
     entry(hash, stage).and_then(pick_heap_variant)
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
 /// `translate`, before any program is translated; each stops on the error,
-/// which names the folders looked for.
+/// which names the folders looked for. With `LARP_RT_POSITION_FETCH=1`, also
+/// the 6.10 variants' folder ([`variants`]).
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
@@ -232,7 +245,42 @@ pub fn open() -> Result<(), String> {
         })
         .as_ref()
         .map(|_| ())
-        .map_err(Clone::clone)
+        .map_err(Clone::clone)?;
+    if crate::posfetch::asked() {
+        VARIANTS.get_or_init(variants);
+    }
+    Ok(())
+}
+
+/// The 6.10 variants' folder: the folder's name with `-610` (the build's
+/// `target\shader-replace-610`, from `LARP_SHADERS_610_DIR`).
+fn variants_folder(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    dir.with_file_name(format!("{name}-610"))
+}
+
+/// The 6.10 variants, and whether every replacement that reads the copies of positions has
+/// one (`crate::posfetch::set_covered`: only then are the copies left out).
+fn variants() -> HashMap<(ReplacementHash, &'static str), File> {
+    let found = folder().map(|d| variants_folder(&d)).and_then(|d| read(&d)).map(compact);
+    let variants = found.unwrap_or_else(|why| {
+        tracing::warn!("shader replacements: no 6.10 variants for position fetch ({why}); build with LARP_SHADERS_610_DIR");
+        HashMap::new()
+    });
+    let mut missing: Vec<String> = files()
+        .iter()
+        .filter(|(k, f)| reads_positions(f) && !variants.contains_key(*k))
+        .map(|(k, _)| format!("{:016x}", k.0.0))
+        .collect();
+    missing.sort_unstable();
+    crate::posfetch::set_covered(missing.is_empty());
+    tracing::info!(
+        variants = variants.len(),
+        missing = ?missing,
+        "shader replacements: 6.10 variants for position fetch (LARP_RT_POSITION_FETCH=1); with any that reads the copies of \
+         positions missing, the copies are kept"
+    );
+    variants
 }
 
 /// `LARP_SHADER_REPLACE=0` (or `off`): no replacement is read and every
@@ -267,12 +315,14 @@ fn files() -> &'static HashMap<(ReplacementHash, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
-/// Active replacements that cannot be used with the wide descriptor heap.
+/// Active replacements that cannot be used with the wide descriptor heap
+/// (the 6.10 variants counted too while position fetch is on).
 pub(super) fn missing_wide_variants() -> usize {
-    FOLDER
-        .get()
-        .and_then(|folder| folder.as_ref().ok())
-        .map_or(0, |files| files.values().filter(|file| file.wide.is_none()).count())
+    fn missing(files: &HashMap<(ReplacementHash, &'static str), File>) -> usize {
+        files.values().filter(|f| f.wide.is_none()).count()
+    }
+    let folder = FOLDER.get().and_then(|folder| folder.as_ref().ok()).map_or(0, missing);
+    folder + if crate::posfetch::on() { VARIANTS.get().map_or(0, missing) } else { 0 }
 }
 
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set (and not
@@ -814,6 +864,14 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     }
     Ok(with)
 }
+
+/// NVIDIA's version (`61664` for 616.64) of the user-mode driver version DXGI gives
+/// (`a.b.1c.dddd`, e.g. 32.0.16.1664): the last digit of `c` and `d`.
+pub(crate) fn nvidia_version(umd: u64) -> u32 {
+    let (c, d) = ((umd >> 16) & 0xffff, umd & 0xffff);
+    ((c % 10) * 10_000 + d) as u32
+}
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NvidiaShadowPolicy {

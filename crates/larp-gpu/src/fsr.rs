@@ -102,6 +102,24 @@ const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const MV_JITTERED: u32 = 1 << 2;
 const DEPTH_INVERTED: u32 = 1 << 3;
 
+/// `LARP_FSR_VERSION=<version or its start>` (`3`, `3.1`, `4.0.2`): the
+/// first of the runtime's upscalers whose version name it starts, in place of
+/// the newest (FSR 3.1 on an RDNA 4 card, say; homie amd-test 63a8adf4b).
+fn override_version() -> Option<ffx::OverrideVersion> {
+    let want = std::env::var("LARP_FSR_VERSION").ok()?;
+    let want = want.trim();
+    if want.is_empty() {
+        return None;
+    }
+    let versions = ffx::versions(ffx::Library::Amd, ffx::CREATE_UPSCALE);
+    let Some((id, name)) = versions.iter().find(|(_, name)| name == want || name.starts_with(&format!("{want}."))) else {
+        tracing::warn!(asked = want, have = ?versions, "LARP_FSR_VERSION: no such upscaler in AMD's runtime; the newest used");
+        return None;
+    };
+    tracing::info!(asked = want, taken = %name, id = format_args!("{id:#x}"), "FSR: upscaler version (LARP_FSR_VERSION)");
+    Some(ffx::OverrideVersion { header: Header::new(ffx::OVERRIDE_VERSION), version_id: *id })
+}
+
 /// FSR's optional automatic exposure adjustment.
 const AUTO_EXPOSURE: u32 = 1 << 5;
 
@@ -276,8 +294,15 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
+    let mut override_desc = if library == ffx::Library::Amd { override_version() } else { None };
+    // The chain: backend, then the title's version, then the override.
+    let mut last = &mut backend.header;
     if version.is_some() {
-        backend.header.next = &mut version_desc.header;
+        last.next = &mut version_desc.header;
+        last = &mut version_desc.header;
+    }
+    if let Some(o) = &mut override_desc {
+        last.next = &mut o.header;
     }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },

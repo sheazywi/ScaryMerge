@@ -49,6 +49,8 @@ pub use larp_gpu::pipeline::{
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.
 pub use larp_gpu::shader_replace;
+/// `larp precompile`: the pipelines made outside the game, before play.
+pub use larp_gpu::pipeline::precompile;
 
 /// Caps implicit swapchain sizing (used when no explicit resolution was requested)
 /// so a high-res UI overlay plane does not inflate a default Series S swapchain to 4K.

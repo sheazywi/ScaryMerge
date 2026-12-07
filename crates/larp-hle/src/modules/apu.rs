@@ -208,7 +208,9 @@ pub extern "system" fn XApuConnect(
         streams,
         memory = input.memory,
         options = input.options,
-        "audio decoder connected"
+        process = input.process,
+        frames_per_output = input.frames_per_output,
+        "audio decoder connected (process 1 decode Opus, 2 decode and convert Opus, 3 convert PCM)"
     );
     let connection = Box::new(Connection {
         memory,
@@ -349,16 +351,17 @@ pub extern "system" fn XApuEnqueueCommand(
 }
 
 /// The first commands of each outcome are logged (CodeFloe #243: music silent while voices and
-/// effects play, with nothing in the log): the first packet decoded, and the first 16 refused
-/// with what they were.
+/// effects play, with nothing in the log): the first packet decoded of each processing kind
+/// (a phone call's voice is the first of kind 2 or 3), and the first 16 refused with what they were.
 fn report(id: &CommandId, process: u32, result: &ApuResult) {
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    static DECODED: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static DECODED: AtomicU32 = AtomicU32::new(0);
     static REFUSED: AtomicU32 = AtomicU32::new(0);
     let (kind, stream, error) = (id.kind, id.stream, result.error);
     let (frames, bytes, input) = (result.frames, result.input_length, result.input);
     if error == S_OK {
-        if kind == PROCESS && frames > 0 && !DECODED.swap(true, Ordering::Relaxed) {
+        let bit = 1u32 << process.min(31);
+        if kind == PROCESS && frames > 0 && DECODED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
             tracing::info!(process, frames, bytes, "audio decoder: first packet decoded");
         }
         return;
@@ -485,7 +488,11 @@ impl Stream {
         // SAFETY: inside the title's output buffer of `output_length` bytes
         // (checked against `room` above), written as bytes: it need not be
         // aligned.
-        let write = |at: usize, v: f32| unsafe { output.add(at * 4).cast::<[u8; 4]>().write_unaligned(v.to_le_bytes()) };
+        let gain = super::audio::output_gain();
+        let write = |at: usize, v: f32| {
+            let v = gain.map_or(v, |g| super::audio::apply_gain(v, g));
+            unsafe { output.add(at * 4).cast::<[u8; 4]>().write_unaligned(v.to_le_bytes()) }
+        };
         if deinterleaved {
             let mut out = converter.output.drain(..give * 2);
             for i in 0..give {
@@ -706,12 +713,16 @@ fn process(
             let (left, right) = out.split_at_mut(frames * 4);
             let (left, _) = left.as_chunks_mut::<4>();
             let (right, _) = right.as_chunks_mut::<4>();
+            let gain = super::audio::output_gain();
+            let level = |v: f32| gain.map_or(v, |g| super::audio::apply_gain(v, g));
             for (i, frame) in kept.as_chunks::<2>().0.iter().enumerate() {
-                left[i] = frame[0].to_le_bytes();
-                right[i] = frame[1].to_le_bytes();
+                left[i] = level(frame[0]).to_le_bytes();
+                right[i] = level(frame[1]).to_le_bytes();
             }
         } else {
-            for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept) {
+            let gain = super::audio::output_gain();
+            for (dst, &sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(kept.iter()) {
+                let sample = gain.map_or(sample, |g| super::audio::apply_gain(sample, g));
                 *dst = sample.to_le_bytes();
             }
         }
