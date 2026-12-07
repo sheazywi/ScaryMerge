@@ -33,9 +33,12 @@ pub mod cardmem;
 mod hostmem;
 mod drivercache;
 mod memline;
-#[cfg(not(feature = "diagnostics"))]
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
 mod heapcount;
+/// The release build's counting allocator, for the binary to wrap its own in.
+pub use heapcount::Counted as HeapCounted;
 mod poolheap;
+mod ownedslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -73,6 +76,10 @@ pub mod passrec;
 #[cfg(feature = "diagnostics")]
 mod copystat;
 mod cpusample;
+/// The diagnostics build's counting allocator, for the binary to wrap its
+/// own in.
+#[cfg(feature = "diagnostics")]
+pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod draw;
@@ -113,6 +120,7 @@ mod queues;
 pub mod reflex;
 pub mod vendor;
 pub mod regions;
+mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;

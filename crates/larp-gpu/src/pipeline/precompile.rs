@@ -80,8 +80,10 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
     let began = Instant::now();
     let (key, folder) = key().ok_or("no host device or no cache folder")?;
     let dir = super::blobs::dir().ok_or("no cache folder")?;
+    let list_bytes = super::created::list_bytes();
     let mut list = Vec::new();
-    super::created::visit_list(|listed| list.push(listed));
+    super::created::visit_listed(&list_bytes, |listed| list.push(listed));
+    let mut states = super::created::GraphicsStates::default();
     // The graphics pipelines draws of earlier runs used (larp's `drawn-pipelines.txt`).
     let used = super::created::drawn();
     let stamp = format!(
@@ -98,16 +100,17 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
     if list.is_empty() {
         eprintln!("precompile: no pipeline list yet (written by the first run of the game); only translations were made");
     }
-    let order = ordered(&list, &used, used_only);
+    let order = ordered(&list, &used, used_only, &mut states);
     let bytes = super::created::container_bytes();
     let mut stored = super::created::ListedShaders::new(&bytes);
     let with_variant = super::created::quads();
     let mut todo: Vec<Arc<Pending>> = Vec::new();
     for &i in &order {
         let l = &list[i];
-        let shaders: Option<Vec<_>> = l.shaders.iter().map(|(stage, hash)| stored.resolve(stage, hash)).collect();
+        let shaders: Option<Vec<_>> = l.shaders().iter().map(|&(stage, hash)| stored.resolve(stage, hash)).collect();
         let Some(shaders) = shaders else { continue };
-        let p = Arc::new(Pending::new(shaders, l.graphics()));
+        let (graphics, _) = l.graphics_cached(&mut states);
+        let p = Arc::new(Pending::new(shaders, graphics));
         // As the game's start does: the variants a draw of some run asked for.
         if p.graphics.is_some() && with_variant.contains(p.key()) {
             todo.push(Arc::new(Pending::quad_of(&p)));
@@ -116,6 +119,9 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
     }
     drop(stored);
     drop(bytes);
+    drop(states);
+    drop(list);
+    drop(list_bytes);
     let [made0, loaded0, passed0] = counts();
     let next = AtomicUsize::new(0);
     let finished = AtomicBool::new(false);
@@ -161,10 +167,15 @@ fn counts() -> [u64; 3] {
 /// The order the list is made in: the used ones (compute first), then the
 /// other compute pipelines, then the other graphics pipelines; with
 /// `used_only` the used ones and every compute pipeline.
-fn ordered(list: &[super::created::Listed], used: &HashSet<String>, used_only: bool) -> Vec<usize> {
-    let rank = |i: usize| {
-        let compute = list[i].shaders.iter().all(|(stage, _)| *stage == "compute");
-        match (used.contains(&list[i].key()), compute) {
+fn ordered<'a>(
+    list: &[super::created::Listed<'a>],
+    used: &HashSet<String>,
+    used_only: bool,
+    states: &mut super::created::GraphicsStates<'a>,
+) -> Vec<usize> {
+    let mut rank = |i: usize| {
+        let compute = list[i].shaders().iter().all(|(stage, _)| *stage == "compute");
+        match (used.contains(&list[i].key_cached(states)), compute) {
             (true, true) => 0,
             (true, false) => 1,
             (false, true) => 2,

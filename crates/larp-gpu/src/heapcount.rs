@@ -16,7 +16,7 @@
 //! microseconds, a few such blocks a minute). Diagnostics builds have their
 //! own counting allocator (`crate::copystat`) and leave this one out.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// Blocks of this many bytes and more are kept with their stacks.
@@ -89,15 +89,16 @@ fn forget(at: usize) {
     }
 }
 
-/// The system's allocator, counted.
-struct Counted;
+/// An allocator, counted. The `larp` binary wraps its global allocator
+/// (mimalloc) in this; without that the counters stay at zero.
+pub struct Counted<A>(pub A);
 
-// SAFETY: every call goes to the system's allocator unchanged; only
+// SAFETY: every call goes to the wrapped allocator unchanged; only
 // counters are kept beside it, and nothing here allocates.
-unsafe impl GlobalAlloc for Counted {
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Counted<A> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { System.alloc(layout) };
+        let at = unsafe { self.0.alloc(layout) };
         if !at.is_null() {
             made(at, layout.size());
         }
@@ -106,7 +107,7 @@ unsafe impl GlobalAlloc for Counted {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let at = unsafe { System.alloc_zeroed(layout) };
+        let at = unsafe { self.0.alloc_zeroed(layout) };
         if !at.is_null() {
             made(at, layout.size());
         }
@@ -116,12 +117,12 @@ unsafe impl GlobalAlloc for Counted {
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
         gone(at, layout.size());
         // SAFETY: the caller's contract, passed on.
-        unsafe { System.dealloc(at, layout) };
+        unsafe { self.0.dealloc(at, layout) };
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: the caller's contract, passed on.
-        let moved = unsafe { System.realloc(at, layout, size) };
+        let moved = unsafe { self.0.realloc(at, layout, size) };
         if !moved.is_null() {
             gone(at, layout.size());
             made(moved, size);
@@ -129,9 +130,6 @@ unsafe impl GlobalAlloc for Counted {
         moved
     }
 }
-
-#[global_allocator]
-static HEAP: Counted = Counted;
 
 /// Bytes of the layer's own allocations alive.
 pub(crate) fn live() -> u64 {
@@ -191,6 +189,10 @@ fn place(address: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test binary's allocator, counted, as `larp`'s is.
+    #[global_allocator]
+    static HEAP: Counted<std::alloc::System> = Counted(std::alloc::System);
 
     #[test]
     fn a_big_block_is_kept_with_its_stack_and_forgotten() {

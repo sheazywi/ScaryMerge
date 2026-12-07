@@ -142,6 +142,8 @@ pub(crate) struct Shadow {
     /// `LARP_COPY_SLABS`: a small committed card copy a card slab would
     /// serve, counted alive (`crate::copyslab::card_made`).
     card_small: bool,
+    /// Its place in a heap shared with other copies (`crate::ownedslab`).
+    placed: Option<crate::ownedslab::Placed>,
 }
 
 /// The host heap a copy's buffer is placed in, from [`LEAD`] to its end,
@@ -1996,6 +1998,7 @@ impl Shadow {
             held: Default::default(),
             slab: None,
             card_small: false,
+            placed: None,
         }
     }
 
@@ -2031,7 +2034,9 @@ impl Shadow {
     /// A buffer of the title's alias pool is placed in the pool's heap
     /// where its host copies share memory (`crate::poolheap`): its bytes
     /// are then another resource's outside its own passes, as on the
-    /// console, and it is not zeroed.
+    /// console, and it is not zeroed. Another copy of 1 MiB or less is
+    /// placed in a heap shared with other such copies, in a range never
+    /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
@@ -2044,6 +2049,17 @@ impl Shadow {
         let counting = crate::copyslab::card_counting();
         let mut card_made = None;
         let mut slab = None;
+        // Else placed with other copies (`crate::ownedslab`), zeroed as a
+        // committed buffer is.
+        let mut placed = None;
+        let pooled = pooled.or_else(|| {
+            let (heap, offset, here) = crate::ownedslab::place(size)?;
+            let buffer = host()?
+                .owned_title_buffer(size, Some((&heap, offset)))
+                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+            placed = Some(here);
+            Some(buffer)
+        });
         let buffer = match pooled {
             Some(buffer) => {
                 if counting {
@@ -2074,6 +2090,7 @@ impl Shadow {
         shadow.window = window;
         shadow.owned = true;
         shadow.slab = slab;
+        shadow.placed = placed;
         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
         if let Some(ns) = card_made {
             if window {
