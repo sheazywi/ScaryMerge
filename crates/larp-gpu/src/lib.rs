@@ -83,6 +83,7 @@ mod cpusample;
 pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
+mod bindfast;
 mod draw;
 mod perf_flags;
 pub mod dxgi;
