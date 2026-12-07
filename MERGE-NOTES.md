@@ -77,6 +77,55 @@ DILIH-only extras are ported on top.** Nothing was pushed anywhere.
   The one thing missing was larp-main's `DARNER_DISPLAY_MODE` alias, which is back.
 - DILIH `.githooks` are not installed (`core.hooksPath` is `/dev/null` in this clone).
 
+## Update 2026-12-07: larpcity main and DILIH 1.2.4
+
+Remotes: `origin` is this repository, `larp-upstream` is `larpcity/larp`, `dilih-upstream` is
+`RicerBoy/DropItLikeItsHot`. Upstream push URLs are disabled.
+
+- **larpcity/larp** `main` at `d256160` (75 commits) is a true git merge. DILIH's DRED mark and
+  copy slabs sit beside upstream's switch words and `ownedslab`; the DILIH heap counter wraps
+  upstream's mimalloc; `precompile` uses upstream's new pipeline-list API.
+- **DILIH 1.2.4** is `dilih-upstream/next/1.2.4` (not released yet), applied against `ce8642f0`,
+  the commit whose tree equals the 1.2.3 zip. It is a single commit without DILIH's history,
+  because that history tracks the shaders. 1.2.4 changes no shaders.
+
+Merged commit: `9e3b09fb13a516f2978ef20ae835a3f32560ff6f` (tag `dilih-124-merged`). Use it as the
+base of the next DILIH merge.
+
+**Behaviour that changed out of the box** (to bisect a regression, set the variable to `0`):
+
+| Now on by default | Turn off with |
+|---|---|
+| Copy slabs (run beside larpcity's `ownedslab`, which is asked first for GPU-owned copies) | `LARP_COPY_SLABS=0` |
+| One maker per new copy | `LARP_ONE_MAKER=0` |
+| Buffers made ahead | `LARP_BUFFER_AHEAD=0` |
+| Freed write-combined pages kept | `LARP_WC_KEEP=0` |
+| Memory saver | `LARP_MEMORY_SAVER=0` |
+| Record side thread priority | `LARP_RECORD_SIDE=0` |
+| Priority boost kept | `LARP_PRIORITY_BOOST=0` |
+| Denormals flushed on title threads | `LARP_DENORMALS=0` |
+| Reflex is on only with frame generation, unless set in F10 | (set Reflex in F10) |
+| Dynamic weather fix | `LARP_WEATHER_FIX=0` or `weather_fix = off` |
+
+The `weather_fix` menu row's translations in the nine non-English locales are mine and have not
+been reviewed by a native speaker.
+
+Left out of 1.2.4 (owner kept larpcity's menu and overlay, or larpcity has the same thing):
+
+- The F10 menu / F9 panel redesign: overlay files, fontdue and fonts, panel and controller
+  settings, launcher rows, README sections.
+- Skodar / Streamline changes, and the changes to `larp-gpu/src/nvprofile.rs` (including
+  `LARP_NVPROFILE`): both files were already dropped in the first merge.
+- DualSense auto triggers / lightbar, audio carry and Opus buffer fixes, stream auto budget
+  (`LARP_STREAM_AUTO`), destroyed-window swap chain: larpcity's versions are kept.
+- `LARP_KEPT_MAX_MB` is accepted as another name for `LARP_KEPT_MIPS_MB`.
+
+Not included: `dilih-upstream/feat/mem-watch` (the memory-watch failsafe), which is not part of
+`next/1.2.4`.
+
+Known test flake: `larp-loader`'s `console_insn::tests::a_zero_loop_becomes_plain_stores` fails
+now and then; it did so before these merges too.
+
 ## Shaders
 
 The 158 replacement shader files are **not tracked** in this repo (`/shaders/` is in

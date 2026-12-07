@@ -763,19 +763,24 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 /// shadows), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+    idle_ms_for(avail_phys, memory_saver())
+}
+
+fn idle_ms_for(avail_phys: Option<u64>, saver: bool) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const NORMAL_MS: u64 = 10_000;
-    const MODERATE_MS: u64 = 5_000;
+    // Memory Saver lets go sooner.
+    let normal_ms: u64 = if saver { 5_000 } else { 10_000 };
+    let moderate_ms: u64 = if saver { 3_000 } else { 5_000 };
     const HIGH_MS: u64 = 2_000;
     let Some(avail) = avail_phys else {
-        return NORMAL_MS;
+        return normal_ms;
     };
     if avail < 2 * GIB {
         HIGH_MS
     } else if avail < 4 * GIB {
-        MODERATE_MS
+        moderate_ms
     } else {
-        NORMAL_MS
+        normal_ms
     }
 }
 
@@ -842,6 +847,34 @@ mod host_ram_floor_tests {
     }
 }
 
+/// `LARP_MEMORY_SAVER` (GIMZZY's larp fork v3.0.0, from StarRock; GPL-3.0):
+/// loose shadows let go after 5 s idle instead of 10 (3 instead of 5 with
+/// under 4 GB free). `on`/`1`: always; `auto`: with 32 GB of installed RAM
+/// or less; `off`, `0`: never; unset: on (the default since 1.2.3, with `LARP_WC_KEEP`: PERF-GC-memory 33.0 fps,
+/// 4.2 long frames a minute against base 31.4 and 15.5-20.6).
+fn memory_saver() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_MEMORY_SAVER").as_deref().map(|v| v.trim().to_ascii_lowercase()) {
+            Ok(v) if v == "on" || v == "1" => true,
+            Ok(v) if v == "auto" => {
+                let mut kib = 0u64;
+                // SAFETY: the call writes one u64 to our local.
+                let told = unsafe {
+                    windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory(&mut kib)
+                } != 0;
+                told && kib > 0 && kib <= 32 << 20
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if on {
+            tracing::info!("memory saver (LARP_MEMORY_SAVER): idle copies in the PC's memory let go sooner");
+        }
+        on
+    })
+}
+
 /// How many references are held on a host object (its COM count): ours
 /// all, since the host's views and commands hold none. A buffer or texture
 /// with one is held by its owner alone: no descriptor slot keeps it
@@ -880,6 +913,7 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::descriptor::keptsweep::sweep();
 }
 
 /// The number of the last submission finished (waited for, or landed).
@@ -4585,6 +4619,25 @@ type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
 /// same bytes there). Until then they count as that other copy's writes
 /// in the air.
 type Closed = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>, std::sync::Arc<crate::shadow::Shadow>);
+
+/// A submission's [`Closed`] ranges, from its lists' notes, each once.
+fn closed_ranges(runs: &[&HostList]) -> Vec<Closed> {
+    let mut out: Vec<Closed> = Vec::new();
+    for list in runs {
+        for (copy, address, len, from) in list.card_closed.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let range = (*address, *address + *len);
+            match out.iter_mut().find(|(c, _, f)| std::sync::Arc::ptr_eq(c, copy) && std::sync::Arc::ptr_eq(f, from)) {
+                Some((_, ranges, _)) => {
+                    if !ranges.contains(&range) {
+                        ranges.push(range);
+                    }
+                }
+                None => out.push((copy.clone(), vec![range], from.clone())),
+            }
+        }
+    }
+    out
+}
 
 /// What flights' [`Closed`] ranges add to the line: (address, end) and
 /// (owner, address, end), the owner the copy the bytes came from.
@@ -9455,6 +9508,18 @@ impl Host {
 
     /// What host queue `queue`'s clock reads now, the clock its lists'
     /// timestamps are taken from, and its ticks a second.
+    /// Host queue `queue`'s clock and the processor's read together, and
+    /// their rates: (card, processor, card hz, processor hz).
+    pub(crate) fn queue_calibration(&self, queue: usize) -> Option<(u64, u64, u64, u64)> {
+        let (mut card, mut ours, mut ours_hz) = (0, 0, 0i64);
+        // SAFETY: plain queries of our queue; a valid out pointer.
+        unsafe {
+            self.queues[queue].GetClockCalibration(&mut card, &mut ours).ok()?;
+            windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut ours_hz);
+            Some((card, ours, self.queues[queue].GetTimestampFrequency().ok()?, ours_hz as u64))
+        }
+    }
+
     pub(crate) fn queue_clock(&self, queue: usize) -> Option<(u64, u64)> {
         let (mut card, mut ours) = (0, 0);
         // SAFETY: plain queries of our queue.
@@ -10070,6 +10135,7 @@ impl Host {
         after: [u64; 2],
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
         let queue = if late { queue } else { crate::queues::GRAPHICS };
+        sendprep::begin();
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
         #[cfg(feature = "diagnostics")]
@@ -10102,6 +10168,7 @@ impl Host {
         if !late {
             self.settle(&mut submitted, WHY_SYNC);
         } else if let Some(why) = late_blocked(runs) {
+            sendprep::blocked();
             if why == WHY_READ {
                 #[cfg(feature = "diagnostics")]
                 let read_settle = ReadSettle::begin(runs);
@@ -10248,6 +10315,7 @@ impl Host {
                 // (only for the flights that write what it reads), and the
                 // asking again (the landing wrote title memory).
                 if late && recheck_plan() && late_blocked(runs) == Some(WHY_READ) {
+                    sendprep::blocked();
                     let settling = std::time::Instant::now();
                     {
                         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
@@ -10263,6 +10331,7 @@ impl Host {
                 // are settled, and the asking made again: the copy-back wrote
                 // title memory, which other copies of it must see.
                 if behind && stale_under_flights(runs) {
+                    sendprep::blocked();
                     let settling = std::time::Instant::now();
                     self.settle(&mut submitted, WHY_STALE);
                     settled += settling.elapsed();
@@ -10292,6 +10361,7 @@ impl Host {
                 if !waits.is_empty() {
                     let met = |line: &Line| waits.iter().any(|&(a, b)| touches(&line.written, a, b));
                     if met(&line()) {
+                        sendprep::blocked();
                         let waiting = std::time::Instant::now();
                         {
                             let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
@@ -10305,6 +10375,7 @@ impl Host {
                 }
             }
             list.run_deferred(&mut batch);
+            sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
             let repeat = list.repeat();
@@ -10376,6 +10447,7 @@ impl Host {
         // write follows them in the same submission.
         let flown = late;
         if flown && self.card_results_low() {
+            sendprep::blocked();
             let settling = std::time::Instant::now();
             self.settle(&mut submitted, WHY_MOST);
             settled += settling.elapsed();
@@ -10523,6 +10595,7 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
+            sendprep::sent(queue, fence, runs);
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();
@@ -14077,6 +14150,7 @@ impl Meter {
             }
             crate::made::log(line_frames);
             crate::allocators::log(line_frames);
+            crate::rt::log_switches(line_frames);
             {
                 let why = [0, 1, 2, 3, 4].map(|i| {
                     crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / line_frames
@@ -15044,8 +15118,10 @@ impl Host {
             let drawn = !whole || !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
-                list.ResourceBarrier(&[transition(&back, *state, next)]);
-                *state = next;
+                if *state != next {
+                    list.ResourceBarrier(&[transition(&back, *state, next)]);
+                    *state = next;
+                }
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -15070,19 +15146,20 @@ impl Host {
                     }
                 })
                 .flatten();
-            if state != D3D12_RESOURCE_STATE_COPY_DEST {
-                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-            }
-            // The layer's panel over the frame, if one shows.
-            let overlay =
-                if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            // The layer's panels over the frame, if one shows (drawn: the back buffer a render target).
+            let overlay = if crate::overlay::shown() {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                crate::overlay::record(self, list, &back, format, width, height)
+            } else {
+                None
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
@@ -16764,6 +16841,8 @@ mod initialized_host_tests {
 mod cardwait;
 /// `LARP_COPY_SCATTER`: the fed heap's copies as dispatches.
 pub(crate) mod scatter;
+/// `LARP_SEND_AS_PREPARED` (cnf-extras, by way of CNF's larp source of 2026-12-07).
+pub(crate) mod sendprep;
 
 #[cfg(test)]
 mod keep_tests {
@@ -17068,5 +17147,19 @@ pub(crate) mod pix_test_support {
                 MockListPixOp::Close,
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod memory_saver_tests {
+    use super::idle_ms_for;
+
+    #[test]
+    fn the_saver_halves_the_idle_time_but_not_the_low_ram_floor() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!([idle_ms_for(Some(16 * GIB), false), idle_ms_for(Some(16 * GIB), true)], [10_000, 5_000]);
+        assert_eq!([idle_ms_for(Some(3 * GIB), false), idle_ms_for(Some(3 * GIB), true)], [5_000, 3_000]);
+        assert_eq!([idle_ms_for(Some(GIB), false), idle_ms_for(Some(GIB), true)], [2_000, 2_000]);
+        assert_eq!(idle_ms_for(None, true), 5_000);
     }
 }

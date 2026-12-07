@@ -1298,6 +1298,8 @@ fn wake_decoder() {
         std::thread::Builder::new()
             .name("larp XMA decoder".into())
             .spawn(move || {
+                // Fading voices decode to denormal floats otherwise (`LARP_DENORMALS=flush`).
+                super::placement::console_float_mode();
                 #[cfg(windows)]
                 if priority != 0 {
                     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
@@ -1597,7 +1599,11 @@ pub extern "system" fn AcpHalCreate(out: *mut *mut Acp) -> HRESULT {
     S_OK
 }
 
+/// `LARP_AUDIO_DEVICE_MS`: the WASAPI buffer asked longer.
+mod device;
+
 pub(crate) fn module() -> HleModule {
+    device::install();
     HleModule {
         name: "audio",
         dlls: &["acphal.dll"],

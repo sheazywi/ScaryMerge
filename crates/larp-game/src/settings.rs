@@ -60,6 +60,9 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// Story-driven season cycle and stale weather lock fix
+    /// (`larp_hle::weatherfix`): 0 off, 1 on (default on).
+    WeatherFix,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -79,13 +82,14 @@ impl Target {
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
-            Target::Reflex => Some("on"),
+            Target::Reflex => Some("off; on with frame generation"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::WeatherFix => Some("on"),
         }
     }
 
@@ -106,7 +110,7 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => false,
+            | Target::Language | Target::WeatherFix => false,
         }
     }
 }
@@ -458,6 +462,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "weather_fix",
+        page: Page::Picture,
+        label: "Dynamic weather fix",
+        about: "Fixes stuck sunny weather so seasons, rain, storms, and hurricanes follow story progress, and clears stale weather locks. Build 1.0.2.1 only.",
+        target: Target::WeatherFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_WEATHER_FIX"),
     },
     Setting {
         key: "scaling_mode",

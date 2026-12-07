@@ -13,6 +13,7 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 pub(crate) mod host;
 #[cfg(test)]
 mod read_tests;
+pub(crate) mod keptsweep;
 pub(crate) mod stage;
 
 /// Offline translation as on a host whose view heap ends in the null slot

@@ -322,6 +322,10 @@ mod ui_pool_tests {
 /// console's: the most its allocator's u32 offsets hold, on the heap's
 /// 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
+/// The back-buffer bump pool's size given to the title in place of the
+/// console's (192 MiB): fits two 4K planes (double- or triple-buffered),
+/// while the waste break is NOPped so smaller resolutions do not trip it.
+const BACKBUFFER_POOL: u32 = 0x0C00_0000;
 /// The alias pool's pages given to the title in place of the console's
 /// (2 GiB): the title turns the count into bytes in 32 bits.
 const ALIAS_PAGES: u32 = 0x8000;
@@ -425,6 +429,45 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         "hook: write-combined heap of {WC_HEAP:#x} bytes in {heap} of {} rows of the title's sizes",
         c.wc_heap.len()
     );
+
+    // Back-buffer bump pool: remove the unused-space <= 2 MiB break first
+    // (otherwise enlarging the pool would trip it even at 4K), then raise
+    // both console models' pool sizes so higher resolutions fit on Series S
+    // (which allocates both a main plane and a 4K UI plane) and lower
+    // resolutions do not break on either model.
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`; `patch` compares the old bytes first, and no title code runs yet.
+    match unsafe { larp_loader::patch(base + c.backbuffer_waste_break, &[0x76, 0x01, 0xCC], &[0x90, 0x90, 0x90]) } {
+        Ok(()) => {
+            let pools = c
+                .backbuffer_pool
+                .iter()
+                .filter(|&&(rva, opcode, size)| {
+                    let code = |n: u32| {
+                        let mut code = [opcode; 5];
+                        code[1..].copy_from_slice(&n.to_le_bytes());
+                        code
+                    };
+                    match unsafe { larp_loader::patch(base + rva, &code(size), &code(BACKBUFFER_POOL)) } {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::warn!("hook: back-buffer pool size at title+{rva:#x} not patched: {e}");
+                            false
+                        }
+                    }
+                })
+                .count();
+            tracing::debug!(
+                "hook: back-buffer pool of {BACKBUFFER_POOL:#x} bytes ({} MiB) in {pools} of {} console models' sizes, waste break removed",
+                BACKBUFFER_POOL >> 20,
+                c.backbuffer_pool.len()
+            );
+        }
+        Err(e) => tracing::warn!(
+            "hook: back-buffer waste break at title+{:#x} not patched: {e}; back-buffer pool left at the console's size",
+            c.backbuffer_waste_break
+        ),
+    }
 
     let table = match larp_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
         Ok(table) => table,
@@ -2268,6 +2311,91 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     } {
         Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
+    }
+}
+
+/// Trampoline to the title's `CWeather::Update`, mapped image base, and the
+/// build's verified weather table (`larp_game::hooks::WeatherFix`).
+static WEATHER_FIX_UPDATE: AtomicUsize = AtomicUsize::new(0);
+static WEATHER_FIX_BASE: AtomicUsize = AtomicUsize::new(0);
+static WEATHER_FIX_TABLE: std::sync::OnceLock<&'static larp_game::hooks::WeatherFix> = std::sync::OnceLock::new();
+
+/// At the entry of `CWeather::Update`, on the title's main update thread:
+/// applies story-driven season selection and clears expired holds / stale pins.
+extern "C" fn weather_fix_tick() {
+    let Some(&table) = WEATHER_FIX_TABLE.get() else {
+        return;
+    };
+    let base = WEATHER_FIX_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    // SAFETY: `table` matches the mapped image at `base`, and we are on the
+    // title's main weather update thread.
+    unsafe { larp_hle::weatherfix::tick(base, table) };
+}
+
+/// Preserves caller registers, flags, and XMM0..5 around [`weather_fix_tick`],
+/// then jumps straight into the original `CWeather::Update`.
+#[unsafe(naked)]
+extern "C" fn weather_fix_update() {
+    core::arch::naked_asm!(
+        "pushfq",
+        "push rax",
+        "push rcx",
+        "push rdx",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "sub rsp, 0x88",
+        "movups [rsp + 0x20], xmm0",
+        "movups [rsp + 0x30], xmm1",
+        "movups [rsp + 0x40], xmm2",
+        "movups [rsp + 0x50], xmm3",
+        "movups [rsp + 0x60], xmm4",
+        "movups [rsp + 0x70], xmm5",
+        "call {tick}",
+        "movups xmm0, [rsp + 0x20]",
+        "movups xmm1, [rsp + 0x30]",
+        "movups xmm2, [rsp + 0x40]",
+        "movups xmm3, [rsp + 0x50]",
+        "movups xmm4, [rsp + 0x60]",
+        "movups xmm5, [rsp + 0x70]",
+        "add rsp, 0x88",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdx",
+        "pop rcx",
+        "pop rax",
+        "popfq",
+        "jmp qword ptr [rip + {original}]",
+        tick = sym weather_fix_tick,
+        original = sym WEATHER_FIX_UPDATE,
+    )
+}
+
+/// Detours `CWeather::Update` in the image at `base`, if it is a build we have
+/// verified weather offsets for (`larp_game::hooks::WeatherFix`): fixes stuck
+/// sunny weather so seasons follow story progress and clears expired holds and
+/// stale free-roam pins (`larp_hle::weatherfix`). Call before the title runs.
+pub fn weather_fix(blake3_hex: &str, base: usize) {
+    let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.weather_fix.as_ref()) else {
+        tracing::warn!("hook: none for this build (weather fix): stuck weather is not patched");
+        return;
+    };
+    let _ = WEATHER_FIX_TABLE.set(w);
+    WEATHER_FIX_BASE.store(base, Ordering::Release);
+    let f = &w.update;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the trampoline preserves all caller-saved registers and flags.
+    match unsafe {
+        larp_loader::detour(base + f.rva, f.entry, f.rip_relative, weather_fix_update as *const () as usize, &WEATHER_FIX_UPDATE)
+    } {
+        Ok(()) => tracing::info!("hook: weather fix active at title+{:#x} (story-driven seasons + stale lock cleanup)", f.rva),
+        Err(e) => tracing::warn!("hook: weather fix at title+{:#x} not placed: {e}", f.rva),
     }
 }
 

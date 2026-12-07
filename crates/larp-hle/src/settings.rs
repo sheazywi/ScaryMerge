@@ -288,7 +288,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::WeatherFix => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -326,8 +326,13 @@ fn ours(target: Target, value: Option<f64>) {
     match target {
         Target::Reflex => reflex::set(match value {
             Some(0.0) => Mode::Off,
+            Some(1.0) => Mode::On,
             Some(2.0) => Mode::Boost,
-            _ => Mode::On,
+            // Default: off, as on the driver held the update thread so long the
+            // card stood idle 1.3 ms more a frame (PERF-GF-*); but on with frame
+            // generation, which adds latency Reflex wins back (applied after it).
+            _ if larp_gpu::dlssfg::asked() > 0 => Mode::On,
+            _ => Mode::Off,
         }),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
@@ -341,6 +346,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
+        Target::WeatherFix => crate::weatherfix::set(value.is_none_or(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Language => {
             const LANG_TAGS: [&str; 10] =
@@ -395,7 +401,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language | Target::FirstPerson | Target::WeatherFix | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -592,6 +598,10 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
+    }
+    // Reflex last: its default follows frame generation (see `ours`).
+    let (reflex, rest): (Vec<_>, Vec<_>) = opts.iter().partition(|o| matches!(o.def.target, Target::Reflex));
+    for o in rest.into_iter().chain(reflex) {
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
         }
@@ -816,7 +826,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => None,
+            | Target::Language | Target::WeatherFix => None,
         }
     }
 }
@@ -862,7 +872,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => {}
+            | Target::Language | Target::WeatherFix => {}
         }
     }
 }
@@ -880,12 +890,13 @@ pub unsafe fn applying(block: *mut u8) {
     let first = !s.applied;
     s.applied = true;
     let mut ours = Vec::new();
+    let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        match bypass_taa(o.def.key, o.written(), was, taa_off) {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -921,6 +932,21 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
+
+/// `LARP_BYPASS_GAME_TAA=1` (off by default; DelusionFix v1.6.0, from CNF's larp source of
+/// 2026-12-07): read once.
+fn bypass_game_taa() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_BYPASS_GAME_TAA").is_some_and(|v| v == "1"))
+}
+
+/// The title's TAA left at "default" (`written` `None`) goes off while DLSS or FSR answers in place of
+/// the title's own upscaler (`upscaled`); anything else is `written` as it was.
+/// shortcut: switching to the title's own upscaler in F10 mid-run leaves TAA off until the next start;
+/// restore the title's value if the switch ever leaves A/B tests.
+fn bypass_taa(key: &str, written: Option<f64>, title: f64, upscaled: bool) -> Option<f64> {
+    if key == "taa" && upscaled && written.is_none() && title > 0.0 { Some(0.0) } else { written }
+}
 /// At the entry of `frame_settings_mgr_update(manager)`, in a diagnostics
 /// build: counted.
 ///

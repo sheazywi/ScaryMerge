@@ -205,6 +205,12 @@ pub fn not_used(why: &str) {
     let _ = NOT_USED.set(why.to_owned());
 }
 
+/// Whether DLSS or FSR is asked for and can answer in place of the title's
+/// own upscaler (`LARP_BYPASS_GAME_TAA`; DelusionFix v1.6.0).
+pub fn external_active() -> bool {
+    wanted() && NOT_USED.get().is_none() && upscaler_of(asked_for()) != OWN
+}
+
 /// What is asked for is taken while the title runs.
 pub fn live() -> bool {
     NOT_USED.get().is_none() && RESET_REQUEST.load(Relaxed) != 0 && RENDER_THREAD.load(Relaxed)
@@ -313,6 +319,37 @@ pub fn answers() -> bool {
 /// The render size on the path DLSS or FSR answers for an output of `width` x
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
+/// `LARP_DLSS_CROP_PADDING=1` (off by default; larpcity/larp #2111 by scratchyone): DLSS is
+/// told the render size without the lines the grid's rounding put past the output's aspect.
+fn crop_padding() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_DLSS_CROP_PADDING"))
+}
+
+/// The part of a `render` size that holds the picture for an output of `output`. Rounding a
+/// side up to the grid ([`GRID`]) can leave up to 16 lines past the output's aspect
+/// (`1920x1088` for `3840x2160`) that the title never draws: the size at the output's exact
+/// aspect, where it is a whole number of pixels at most 16 short, else `render` as it is.
+fn crop_grid_padding(render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
+    let [rw, rh] = render.map(u64::from);
+    let [ow, oh] = output.map(u64::from);
+    if rw == 0 || rh == 0 || ow == 0 || oh == 0 {
+        return render;
+    }
+    let padding = |side: u64, exact: u64, of: u64| {
+        let fits =
+            exact.is_multiple_of(of) && exact / of > 0 && side > exact / of && side - exact / of <= GRID as u64;
+        fits.then(|| (exact / of) as u32)
+    };
+    if let Some(height) = padding(rh, rw * oh, ow) {
+        return [render[0], height];
+    }
+    if let Some(width) = padding(rw, rh * ow, oh) {
+        return [width, render[1]];
+    }
+    render
+}
+
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let scale = f64::from(f32::from_bits(taken() as u32));
     let side = |output: i32| {
@@ -1634,6 +1671,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
+    // The feature, its subrect and frame generation see only the lines the title draws
+    // (`LARP_DLSS_CROP_PADDING`).
+    let title_render = render;
+    let render = if crop_padding() { crop_grid_padding(render, upscale) } else { render };
+    if render != title_render {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                title = format_args!("{}x{}", title_render[0], title_render[1]),
+                render = format_args!("{}x{}", render[0], render[1]),
+                output = format_args!("{}x{}", upscale[0], upscale[1]),
+                "DLSS: the render size taken without the grid's padding past the output's aspect (said once)"
+            );
+        }
+    }
     let mut code = FFX_ERROR;
     let mut ran = false;
     let (title_depth, title_vectors) = (depth, vectors);
@@ -1726,17 +1778,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-            map.set_f32(c"Jitter.Offset.X", jitter[0]);
-            map.set_f32(c"Jitter.Offset.Y", jitter[1]);
-            map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-            map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+            // ZerefDragnee1l 3c88d8940 / 1fd05bbf0: no NaN or infinity reaches NGX (one spreads as pink/white blobs).
+            let safe_jitter = sanitize_jitter(jitter);
+            let safe_scale = sanitize_mv_scale(scale);
+            let (safe_pre_exposure, safe_frame_ms) = sanitize_scalars(pre_exposure, frame_ms);
+            map.set_f32(c"Jitter.Offset.X", safe_jitter[0]);
+            map.set_f32(c"Jitter.Offset.Y", safe_jitter[1]);
+            map.set_f32(c"MV.Scale.X", safe_scale[0]);
+            map.set_f32(c"MV.Scale.Y", safe_scale[1]);
             map.set_i32(c"Reset", i32::from(reset));
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            map.set_f32(c"DLSS.Pre.Exposure", safe_pre_exposure);
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
-            map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
+            map.set_f32(c"FrameTimeDeltaInMsec", safe_frame_ms);
             // SAFETY: an open host list, a live feature and its map.
             let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
             feature.history.evaluated(dispatch, result);
@@ -1888,4 +1944,55 @@ pub(crate) fn report(frames: f64) {
         RELEASED.load(Relaxed),
         FORCED.load(Relaxed),
     );
+}
+
+/// Non-finite jitter offsets become 0 before NGX (ZerefDragnee1l 3c88d8940).
+fn sanitize_jitter(jitter: [f32; 2]) -> [f32; 2] {
+    jitter.map(|v| if v.is_finite() { v } else { 0.0 })
+}
+
+/// Zero or non-finite motion-vector scales become 1, valid negative ones stay (ZerefDragnee1l 1fd05bbf0).
+fn sanitize_mv_scale(scale: [f32; 2]) -> [f32; 2] {
+    scale.map(|v| if v.is_finite() && v != 0.0 { v } else { 1.0 })
+}
+
+/// A non-positive or non-finite pre-exposure becomes 1, a negative or non-finite frame delta 16.667 ms (3c88d8940).
+fn sanitize_scalars(pre_exposure: f32, frame_ms: f32) -> (f32, f32) {
+    let pre = if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 };
+    let delta = if frame_ms.is_finite() && frame_ms >= 0.0 { frame_ms } else { 16.667 };
+    (pre, delta)
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    #[test]
+    fn grid_padding_past_the_output_aspect_is_cropped() {
+        // Performance at 3840x2160: 1080 lines rounded up to the grid's 1088.
+        assert_eq!(crop_grid_padding([1920, 1088], [3840, 2160]), [1920, 1080]);
+        // 0.6 of 2560x1080: 648 lines rounded up to 656.
+        assert_eq!(crop_grid_padding([1536, 656], [2560, 1080]), [1536, 648]);
+        assert_eq!(crop_grid_padding([1936, 1080], [3840, 2160]), [1920, 1080]);
+        // At the output's aspect already, or no whole-pixel size there: as it is.
+        assert_eq!(crop_grid_padding([1920, 1080], [3840, 2160]), [1920, 1080]);
+        assert_eq!(crop_grid_padding([1712, 960], [2560, 1440]), [1712, 960]);
+        assert_eq!(crop_grid_padding([1000, 576], [2560, 1440]), [1000, 576]);
+        // More than the grid's 16 lines is the title's own size; never grown; zeros.
+        assert_eq!(crop_grid_padding([1920, 1200], [3840, 2160]), [1920, 1200]);
+        assert_eq!(crop_grid_padding([1920, 1072], [3840, 2160]), [1920, 1072]);
+        assert_eq!(crop_grid_padding([0, 1088], [3840, 2160]), [0, 1088]);
+        assert_eq!(crop_grid_padding([1920, 1088], [0, 0]), [1920, 1088]);
+    }
+    #[test]
+    fn sanitizes_nonfinite_and_out_of_range_dlss_scalars() {
+        assert_eq!(sanitize_jitter([0.25, -0.5]), [0.25, -0.5]);
+        assert_eq!(sanitize_jitter([f32::NAN, f32::INFINITY]), [0.0, 0.0]);
+        assert_eq!(sanitize_mv_scale([-1.0, -0.5]), [-1.0, -0.5]);
+        assert_eq!(sanitize_mv_scale([0.0, -0.0]), [1.0, 1.0]);
+        assert_eq!(sanitize_mv_scale([f32::NAN, f32::INFINITY]), [1.0, 1.0]);
+        assert_eq!(sanitize_scalars(2.5, 8.3), (2.5, 8.3));
+        assert_eq!(sanitize_scalars(0.0, -1.0), (1.0, 16.667));
+        assert_eq!(sanitize_scalars(f32::NAN, f32::INFINITY), (1.0, 16.667));
+    }
 }

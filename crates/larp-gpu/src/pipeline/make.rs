@@ -1204,25 +1204,36 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    // The world's load (after the menu's hold, before the render phases):
-    // kept once made (`LARP_KEEP_WORLD_LOAD=1`, opt-in). Otherwise these
-    // are made and let go with nothing asking, and the world's first frames
-    // make them again at their draws (139 in the first second of one run, a
-    // 1.6 s frame).
-    if keep_world_load()
-        && !p.computes()
-        && in_world_load(
-            PHASES_HOOKED.load(Ordering::Relaxed),
-            HOLD.load(Ordering::Relaxed),
-            PHASES_DONE.load(Ordering::Relaxed),
-            HOLD_ENDED_MS.load(Ordering::Relaxed),
-            crate::host::now_ms(),
-        )
-        && world_load_admits(&p)
+    if first_draw()
+        && crate::cpus::WARM_OVER.load(Ordering::Relaxed)
+        && p.made.get().is_none()
+        && !p.shaders.is_empty()
+        && super::skipped_shader(&p.shaders).is_none()
     {
+        // Kept when made, as a used one is, so its first draw finds it.
         p.world.store(true, Ordering::Relaxed);
+        start(&p, REQUESTED);
+    } else {
+        // The world's load (after the menu's hold, before the render phases):
+        // kept once made (`LARP_KEEP_WORLD_LOAD=1`, opt-in). Otherwise these
+        // are made and let go with nothing asking, and the world's first frames
+        // make them again at their draws (139 in the first second of one run, a
+        // 1.6 s frame).
+        if keep_world_load()
+            && !p.computes()
+            && in_world_load(
+                PHASES_HOOKED.load(Ordering::Relaxed),
+                HOLD.load(Ordering::Relaxed),
+                PHASES_DONE.load(Ordering::Relaxed),
+                HOLD_ENDED_MS.load(Ordering::Relaxed),
+                crate::host::now_ms(),
+            )
+            && world_load_admits(&p)
+        {
+            p.world.store(true, Ordering::Relaxed);
+        }
+        queue(&p);
     }
-    queue(&p);
     // `LARP_QUAD_PREWARM`: a creation before the render phases (the menu's
     // set, the world's load) has its quad mask variant queued with it, so
     // that the hold and the load make both, and keep it (`keeps_quad_variant`,
@@ -1323,6 +1334,23 @@ pub(crate) fn render_phases_hooked() {
 /// detour nothing would close the window, so it never opens.
 fn in_world_load(hooked: bool, hold: bool, phases_done: bool, hold_ended_ms: u64, now_ms: u64) -> bool {
     hooked && !hold && !phases_done && hold_ended_ms != 0 && now_ms.saturating_sub(hold_ended_ms) < WORLD_LOAD_WINDOW_MS
+}
+
+/// `LARP_FIRST_DRAW=verify` (or `1`; from GIMZZY's larp fork v3.0.0, off
+/// unless set): a pipeline the title creates in play (after the menu's warm)
+/// is asked for at once, ahead of the queue, and kept when made, so its
+/// first draw finds it made instead of being skipped (`LARP_COMPILE_ASYNC`)
+/// or waiting while it is made. GIMZZY's urgent threads and report counts
+/// are not ported: here the workers already take asked-for ones first.
+fn first_draw() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_FIRST_DRAW").is_ok_and(|v| matches!(v.trim(), "verify" | "1"));
+        if on {
+            tracing::info!("pipelines: creations in play are made at once and kept (LARP_FIRST_DRAW)");
+        }
+        on
+    })
 }
 
 /// Queues every pipeline the list of earlier runs names
@@ -1551,6 +1579,7 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     note_hold_ended();
                     HOLD.store(false, Ordering::Relaxed);
+                    crate::cpus::WARM_OVER.store(true, Ordering::Relaxed);
                     tracing::info!(
                         made,
                         resident_graphics = KEPT_FOR_DRAWS.load(Ordering::Relaxed),
@@ -1910,12 +1939,15 @@ fn workers() -> bool {
     *RUNNING.get_or_init(|| {
         let mut running = false;
         let (steady, while_held) = worker_count();
+        crate::cpus::bulk_pool("pipeline makers", while_held);
         for i in 0..while_held {
             let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
             if let Some(stack) = worker_stack() {
                 builder = builder.stack_size(stack);
             }
             let spawned = builder.spawn(move || {
+                    // `LARP_BULK_CORES`: off a hybrid PC's fast cores.
+                    crate::cpus::bulk_thread("pipeline makers");
                     let mut raised: Option<bool> = None;
                     loop {
                         if leaves(i, steady, holding_input()) {

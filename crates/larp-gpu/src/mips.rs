@@ -1747,7 +1747,8 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        let cap = parse_kept_cap(std::env::var("LARP_KEPT_MIPS_MB").ok().as_deref());
+        // `LARP_KEPT_MAX_MB` is DILIH's name for the same cap.
+        let cap = parse_kept_cap(["LARP_KEPT_MIPS_MB", "LARP_KEPT_MAX_MB"].into_iter().find_map(|n| std::env::var(n).ok()).as_deref());
         if let Some(bytes) = cap {
             tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (LARP_KEPT_MIPS_MB)");
         }
