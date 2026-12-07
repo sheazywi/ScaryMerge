@@ -84,11 +84,12 @@ violates it in these places:
 | `.github/CODEOWNERS` | name not in allowlist |
 | `docs/controls.example.ini` | extension `ini` not allowed |
 | `docs/launchers/*.bat` (9 files) | extension `bat` not allowed |
+| `tools/frame-report/frame_report.py`, `tools/frame-report/test_frame_report.py` | extension `py` not allowed |
 | `apps/larp/src/hud_virtual.rs` | run of 528 hex digits (looks like embedded binary data) |
 | `crates/larp-gpu/src/host.rs` (735097 B) | over the 655360 B file-size limit |
 | `crates/larp-shader/src/emit/lower.rs` (715229 B) | over the 655360 B file-size limit |
 
-I planned to relax the policy (allow `bat` / `ini` / `CODEOWNERS`, raise the size limit to
+I planned to relax the policy (allow `bat` / `ini` / `py` / `CODEOWNERS`, raise the size limit to
 768 KiB, add an exception for `hud_virtual.rs`), but editing a guardrail is the owner's call, so
 I did not. Options: apply that change yourself, split the two large files, or drop the
 DILIH-only files that trip it. All other `cargo test` targets pass.
