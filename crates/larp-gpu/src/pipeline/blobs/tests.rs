@@ -302,11 +302,11 @@ fn legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory()
 fn first_native_scope_adopts_legacy_blobs_once() {
     let scratch = Scratch::new();
     write(&scratch.0.join("blobs"), PSO, BLOB_A, false);
-    let a = Store::new(&scratch.0, Scope::NativeWindows(Some(A)));
+    let a = Store::new(&scratch.0, Scope::NativeWindows(Some(A)), CAP);
     let a_dir = a.entries.clone().unwrap();
     assert!(adopt_legacy(&scratch.0, &a_dir));
     assert!(a.on_disk(PSO) && !scratch.0.join("blobs").exists());
-    let b = Store::new(&scratch.0, Scope::NativeWindows(Some(WindowsIdentity { sdk: 722, ..A })));
+    let b = Store::new(&scratch.0, Scope::NativeWindows(Some(WindowsIdentity { sdk: 722, ..A })), CAP);
     assert!(!adopt_legacy(&scratch.0, b.entries.as_deref().unwrap()));
     assert!(!b.on_disk(PSO));
     assert!(!adopt_legacy(&scratch.0, &a_dir), "nothing to adopt twice");
