@@ -40,7 +40,8 @@ mouse keymap, two stuck-mouse fixes (larpcity pull requests #1889, #1890), butto
 follow the last input, `LARP_DLSS_REUSE`, `LARP_HEAPFEED_SHARDS`, `LARP_INFLATE=fast`, the MFG
 unlock (larpcity has its own), CPU usage on the performance panel, the DILIH icon.
 
-For the next DILIH merge the base is the local tag `dilih-124-merged` (now `92714ee5`).
+For the next DILIH merge the base **stays** the local tag `dilih-124-merged` (`9ec0a3ae`): only
+four commits of `9ec0a3ae..92714ee5` were picked, so the rest must show up again.
 
 Also changed:
 
@@ -48,7 +49,8 @@ Also changed:
   the first merge left it a render target.
 - `host.rs` was over the asset policy's size limit: its larger test modules are now files under
   `host/`. An upstream CI script the policy does not allow was removed with its step. The policy
-  itself is unchanged.
+  itself is unchanged. Both will conflict whenever larpcity edits those tests or that script;
+  raising `MAX_FILE_SIZE` and allowing `.cjs` instead is the owner's call.
 - The VR work moved out of this repository, to `M:\GTA6\gtavr-xr` (`integrations\larp\`). It is
   still based on `cb1384bd`, the build before this re-merge.
 - Tests: 1244 passed, 0 failed on the final run. `larp-loader`'s `console_insn` tests
