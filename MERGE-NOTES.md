@@ -4,7 +4,7 @@ This repository is the combination of two builds:
 
 | Source | What it is | Where it lives |
 |---|---|---|
-| larp-main | Upstream `larpcity/larp` at `eb85fe3` (read-only clone, nothing pushed) | branch `main` (remote `origin`) |
+| larp-main | Upstream `larpcity/larp` at `eb85fe3` (the first merge; newer ones below) | branch `main` (remote `larp-upstream`) |
 | larp-dilih | "DropItLikeItsHot" 1.2.3 zip, overlaid on upstream base `459db13` | branch `dilih` (commit `8183ac8`) |
 | merged | 3-way merge of the two, base `459db13` | branch `merged` (this one) |
 
@@ -12,7 +12,48 @@ The older base `459db13` was used on purpose. The DILIH snapshot predates some u
 merging against a newer base would have silently deleted upstream changes.
 
 Policy chosen by the owner: **larp-main wins wherever both builds implement the same feature.
-DILIH-only extras are ported on top.** Nothing was pushed anywhere.
+DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
+to; both upstream push URLs are disabled.
+
+## Second re-merge (2026-12-07, afternoon)
+
+Taken in, in this order:
+
+| Upstream | Up to |
+|---|---|
+| `larpcity/larp` main | `ec5e99e4` |
+| `larpcity/larp` `release/v1.2.4` | `00af3db5` (holds pull requests main does not have yet; they may arrive again through main) |
+| DILIH `next/1.2.4`, merged | `9ec0a3ae` (memory watch, heap ahead on, the sov87 weather fix) |
+| DILIH `next/1.2.4`, picked | from `9ec0a3ae..92714ee5`: DirectStorage oldest batch first, photo mode saves, `LARP_BIND_FAST` (off), the launcher's game-folder check |
+
+The weather fix's menu row and its strings are gone with DILIH's old version of it;
+`LARP_WEATHER_FIX=0` still turns the fix off.
+
+Already covered by larpcity's own code, so DILIH's version was left out: the 12 GB texture cap,
+the ray-tracing read lock and positions pass, narrow RT barriers, key taps, dark title bar,
+zip-logs, the memory-speed warning, no cursor with a pad, Alt+Enter.
+
+**Not ported** (new in DILIH, would need wiring into larpcity's menu, input or window code):
+any resolution, safe-settings guard, monitor choice, frame cap and pacing, HDR tone mapping,
+video memory limit, first-person field of view, Exit Game, owned add-ons, the new keyboard and
+mouse keymap, two stuck-mouse fixes (larpcity pull requests #1889, #1890), button prompts that
+follow the last input, `LARP_DLSS_REUSE`, `LARP_HEAPFEED_SHARDS`, `LARP_INFLATE=fast`, the MFG
+unlock (larpcity has its own), CPU usage on the performance panel, the DILIH icon.
+
+For the next DILIH merge the base is the local tag `dilih-124-merged` (now `92714ee5`).
+
+Also changed:
+
+- The overlay (F10 menu, panels) is recorded with the back buffer as a copy destination again;
+  the first merge left it a render target.
+- `host.rs` was over the asset policy's size limit: its larger test modules are now files under
+  `host/`. An upstream CI script the policy does not allow was removed with its step. The policy
+  itself is unchanged.
+- The VR work moved out of this repository, to `M:\GTA6\gtavr-xr` (`integrations\larp\`). It is
+  still based on `cb1384bd`, the build before this re-merge.
+- Tests: 1244 passed, 0 failed on the final run. `larp-loader`'s `console_insn` tests
+  (`a_zero_loop_becomes_plain_stores`, `a_wait_faults_once`) fail now and then.
+- This build has **not been run in the game** yet.
 
 ## Overlaps where larp-main was kept (DILIH version dropped)
 
@@ -120,8 +161,7 @@ Left out of 1.2.4 (owner kept larpcity's menu and overlay, or larpcity has the s
   (`LARP_STREAM_AUTO`), destroyed-window swap chain: larpcity's versions are kept.
 - `LARP_KEPT_MAX_MB` is accepted as another name for `LARP_KEPT_MIPS_MB`.
 
-Not included: `dilih-upstream/feat/mem-watch` (the memory-watch failsafe), which is not part of
-`next/1.2.4`.
+(The memory watch, left out then, came in with the second re-merge above.)
 
 Known test flake: `larp-loader`'s `console_insn::tests::a_zero_loop_becomes_plain_stores` fails
 now and then; it did so before these merges too.
