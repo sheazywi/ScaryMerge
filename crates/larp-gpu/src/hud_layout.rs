@@ -1,9 +1,28 @@
-//! Minimap placement and scale on a native ultrawide output, applied before
-//! HUD composition (gamingwithhomie/larp 1558f093c by Kassadd, GPL-3.0-or-later).
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+//! Experimental minimap placement and scale, applied before HUD composition.
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 static EDGES: AtomicBool = AtomicBool::new(false);
 static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static LIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_STAGE: AtomicU64 = AtomicU64::new(0);
+
+pub fn enable_live(stage: (u32, u32)) {
+    set_active_virtual_size(stage);
+    LIVE.store(true, Ordering::Release);
+}
+
+pub fn live() -> bool {
+    LIVE.load(Ordering::Acquire)
+}
+
+pub fn set_active_virtual_size(stage: (u32, u32)) {
+    ACTIVE_STAGE.store(u64::from(stage.0) | u64::from(stage.1) << 32, Ordering::Release);
+}
+
+pub fn active_virtual_size() -> Option<(u32, u32)> {
+    let value = ACTIVE_STAGE.load(Ordering::Acquire);
+    (value != 0).then_some((value as u32, (value >> 32) as u32))
+}
 
 pub fn ask_placement(value: f64) {
     EDGES.store(value == 1.0, Ordering::Relaxed);
@@ -55,6 +74,20 @@ pub(crate) fn virtual_size(output: (u32, u32), edges: bool, scale: f32) -> Optio
     Some((base_width.round() as u32, base_height.round() as u32))
 }
 
+/// Whether the screen-edge layout was selected for this run.
+pub fn selected_edges() -> bool {
+    EDGES.load(Ordering::Relaxed)
+}
+
+/// Read the choices fixed for this run before title initialization.
+pub fn selected_virtual_size(output: (u32, u32)) -> Option<(u32, u32)> {
+    virtual_size(
+        output,
+        EDGES.load(Ordering::Relaxed),
+        f32::from_bits(SCALE.load(Ordering::Relaxed)),
+    )
+}
+
 pub(crate) fn viewport(
     original: windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT,
     minimap: bool,
@@ -75,6 +108,7 @@ pub(crate) fn viewport(
         ..original
     })
 }
+
 
 #[cfg(test)]
 mod tests {

@@ -14,7 +14,9 @@ use crate::shader::{MAX_FILE, sources};
 
 pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<usize>) -> Result<()> {
     let cfg = larp_core::Config::load()?;
-    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    // The pipelines go where the game reads them (`LARP_PIPELINE_CACHE_DIR` included).
+    let pipelines = crate::run::pipelines_dir(&cfg, &cfg.data_dir.join("settings.ini"))?;
+    larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines);
     // As the game does: the replaced programs' blobs are of our code.
     shader_replace::open().map_err(anyhow::Error::msg)?;
     let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));

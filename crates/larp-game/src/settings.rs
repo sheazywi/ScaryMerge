@@ -60,6 +60,9 @@ pub enum Target {
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
+    /// Display language for the layer's menu, overlay and advisor
+    /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
+    Language,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -85,6 +88,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::NvapiCvv => Some("off"),
+            Target::Language => Some("auto"),
         }
     }
 
@@ -104,7 +108,8 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
-            | Target::NvapiCvv => false,
+            | Target::NvapiCvv
+            | Target::Language => false,
         }
     }
 }

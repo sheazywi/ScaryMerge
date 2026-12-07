@@ -29,8 +29,6 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 // and converted PCM in `apu.rs`) is scaled, peaks past 0.75 of full scale bent softly toward it
 // ([`apply_gain`]) so a boost does not clip harshly. It is the voices' level, not the title's
 // mix: many loud voices boosted together can still reach full scale in the mix.
-// `LARP_AUDIO_REVERB=0` (on): the title's reverb (the DSP's wet-only convolutions, `dsp.rs`)
-// puts out silence; the dry sound is unchanged.
 
 /// `LARP_AUDIO_GAIN`'s value: 1 when unset or not a number, else within 0.25..=4.
 fn parse_gain(value: Option<&str>) -> f32 {
@@ -59,12 +57,6 @@ pub(crate) fn output_gain() -> Option<f32> {
         let gain = parse_gain(std::env::var("LARP_AUDIO_GAIN").ok().as_deref());
         (gain != 1.0).then_some(gain)
     })
-}
-
-/// `LARP_AUDIO_REVERB`: false when the title's reverb is turned off (`0`).
-pub(crate) fn reverb() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_AUDIO_REVERB").ok().is_none_or(|v| v.trim() != "0"))
 }
 
 #[cfg(test)]

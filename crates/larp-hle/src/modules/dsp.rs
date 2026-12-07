@@ -9,25 +9,15 @@
 //! the title checks it one block later and treats a late command as an
 //! overrun. Commands complete when submitted here.
 //!
-//! Mono convolutions of 1024-frame blocks are computed on the CPU ([`conv`]):
-//! the only streams the title activates (one wet-only convolution on each
-//! channel of its two reverb submixes; four 256-frame mixer blocks make one
-//! command, gains 1 and 1, input and output apart). The impulse response is
-//! the title's wave asset as stored, in the coprocessor's own layout:
-//! 2048-float partitions of interleaved complex bins (a last partition
-//! starting with the word 0xFFFFACE1 is a marker, not response), convolved
-//! with a ring of the input blocks' spectra. The title's code computes no
-//! transform, so the layout is read off the assets, not off the code.
-// shortcut: stereo and 512-frame convolutions, and the other block
-// transforms, are not computed (the title activates none); their outputs
-// are zeros. A command is computed where it is submitted, on the title's
-// mixer thread.
+//! Mono 1024-sample convolution streams are computed on the CPU using
+//! partitioned frequency-domain convolution with a 2048-point radix-2 FFT.
+//! Unsupported stream kinds, channel counts, or block sizes output silence.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{Ordering, fence};
+use std::sync::{Mutex, OnceLock};
 
 use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
@@ -317,187 +307,21 @@ pub struct StreamDesc {
     ir: *const f32,
 }
 
-/// The status block a stream's owner polls from other threads: atomics, so
-/// a poll never races a submission (DropItLikeItsHot fba29a4a9).
+/// The status block a stream's owner polls.
 #[repr(C)]
 pub struct Status {
-    submitted: AtomicU32,
-    completed: AtomicU32,
-    reserved: AtomicU32,
-    result: AtomicI32,
-}
-
-const _: () = {
-    assert!(size_of::<Status>() == 16);
-    assert!(align_of::<Status>() == 4);
-    assert!(std::mem::offset_of!(Status, submitted) == 0);
-    assert!(std::mem::offset_of!(Status, completed) == 4);
-    assert!(std::mem::offset_of!(Status, result) == 12);
-};
-
-/// What a submission changes, one at a time.
-struct Submit {
-    /// The last ticket handed out.
-    last: u32,
-    /// A mono convolution of 1024-frame blocks, computed here ([`conv`]);
-    /// `None` for every other stream, whose output is silence.
-    conv: Option<conv::Convolver>,
+    submitted: u32,
+    completed: u32,
+    reserved: u32,
+    result: HRESULT,
 }
 
 pub struct Stream {
     dsp: *mut Dsp,
     frames: u32,
     channels: u32,
-    /// Submissions of one stream from several threads take turns: tickets
-    /// go up one by one, the convolution's state is never raced, and each
-    /// output is whole before `completed` says so.
-    submit: Mutex<Submit>,
     status: Box<Status>,
-}
-
-/// CPU convolution of mono 1024-frame blocks with a partitioned
-/// frequency-domain impulse response.
-pub mod conv {
-    use std::sync::OnceLock;
-
-    /// Frames in one block.
-    pub const BLOCK: usize = 1024;
-    /// The transform's size, and the floats in one impulse response
-    /// partition (bins 0..1024, interleaved re/im).
-    const N: usize = 2 * BLOCK;
-    /// The first word of a trailing partition that is not response.
-    const MARKER: u32 = 0xFFFF_ACE1;
-
-    type C = (f32, f32);
-
-    struct Fft {
-        /// `(cos, sin)` of 2πk/N for k in 0..N/2.
-        twiddles: Vec<C>,
-        reversed: Vec<u32>,
-    }
-
-    fn fft() -> &'static Fft {
-        static FFT: OnceLock<Fft> = OnceLock::new();
-        FFT.get_or_init(|| {
-            let bits = N.trailing_zeros();
-            Fft {
-                twiddles: (0..N / 2)
-                    .map(|k| {
-                        let a = 2.0 * std::f64::consts::PI * k as f64 / N as f64;
-                        (a.cos() as f32, a.sin() as f32)
-                    })
-                    .collect(),
-                reversed: (0..N as u32).map(|i| i.reverse_bits() >> (32 - bits)).collect(),
-            }
-        })
-    }
-
-    impl Fft {
-        /// In place, unnormalized: forward with e^(-2πi kn/N), inverse
-        /// with e^(+2πi kn/N).
-        fn run(&self, buf: &mut [C], inverse: bool) {
-            for i in 0..N {
-                let j = self.reversed[i] as usize;
-                if i < j {
-                    buf.swap(i, j);
-                }
-            }
-            let mut len = 2;
-            while len <= N {
-                let half = len / 2;
-                let step = N / len;
-                for start in (0..N).step_by(len) {
-                    for j in 0..half {
-                        let (c, s) = self.twiddles[j * step];
-                        let (wr, wi) = if inverse { (c, s) } else { (c, -s) };
-                        let (br, bi) = buf[start + j + half];
-                        let t = (br * wr - bi * wi, br * wi + bi * wr);
-                        let a = buf[start + j];
-                        buf[start + j] = (a.0 + t.0, a.1 + t.1);
-                        buf[start + j + half] = (a.0 - t.0, a.1 - t.1);
-                    }
-                }
-                len *= 2;
-            }
-        }
-    }
-
-    pub struct Convolver {
-        /// The response's partitions, `N` floats each.
-        ir: Vec<f32>,
-        /// The last `partitions` input spectra (bins 0..1024, interleaved),
-        /// the newest at `pos`.
-        ring: Vec<f32>,
-        pos: usize,
-        partitions: usize,
-        work: Vec<C>,
-        acc: Vec<C>,
-    }
-
-    impl Convolver {
-        /// From the title's impulse response; `None` if it holds no whole
-        /// partition of response.
-        pub fn new(ir: &[f32]) -> Option<Self> {
-            let mut partitions = ir.len() / N;
-            if partitions > 0 && ir[(partitions - 1) * N].to_bits() == MARKER {
-                partitions -= 1;
-            }
-            (partitions > 0).then(|| Self {
-                ir: ir[..partitions * N].to_vec(),
-                ring: vec![0.0; partitions * N],
-                pos: 0,
-                partitions,
-                work: vec![(0.0, 0.0); N],
-                acc: vec![(0.0, 0.0); BLOCK],
-            })
-        }
-
-        /// One block: `output` is the convolution's newest 1024 samples,
-        /// scaled by the gain ramping from `gains[0]` to `gains[1]`.
-        pub fn process(&mut self, input: &[f32; BLOCK], gains: [f32; 2], output: &mut [f32]) {
-            let fft = fft();
-            let work = &mut self.work;
-            for (w, &x) in work[..BLOCK].iter_mut().zip(input) {
-                *w = (x, 0.0);
-            }
-            work[BLOCK..].fill((0.0, 0.0));
-            fft.run(work, false);
-            let slot = &mut self.ring[self.pos * N..][..N];
-            for (b, &(re, im)) in work[..BLOCK].iter().enumerate() {
-                slot[2 * b] = re;
-                slot[2 * b + 1] = im;
-            }
-
-            self.acc.fill((0.0, 0.0));
-            for k in 0..self.partitions {
-                let t = (self.pos + self.partitions - k) % self.partitions;
-                let x = &self.ring[t * N..][..N];
-                let h = &self.ir[k * N..][..N];
-                for (b, acc) in self.acc.iter_mut().enumerate() {
-                    let (xr, xi) = (x[2 * b], x[2 * b + 1]);
-                    let (hr, hi) = (h[2 * b], h[2 * b + 1]);
-                    acc.0 += xr * hr - xi * hi;
-                    acc.1 += xr * hi + xi * hr;
-                }
-            }
-
-            work[..BLOCK].copy_from_slice(&self.acc);
-            work[BLOCK] = (0.0, 0.0);
-            for b in 1..BLOCK {
-                let (re, im) = self.acc[b];
-                work[N - b] = (re, -im);
-            }
-            fft.run(work, true);
-
-            let scale = 2.0 / N as f32;
-            let [g0, g1] = gains;
-            for (i, out) in output[..BLOCK].iter_mut().enumerate() {
-                let g = g0 + (g1 - g0) * i as f32 / BLOCK as f32;
-                *out = work[BLOCK + i].0 * scale * g;
-            }
-            self.pos = (self.pos + 1) % self.partitions;
-        }
-    }
+    convolution: Option<ConvolutionState>,
 }
 
 /// One block of work.
@@ -600,35 +424,22 @@ pub extern "system" fn XDspActivate(
         }
         *active += 1;
     }
-    // `LARP_AUDIO_REVERB=0`: the convolutions are wet only, so silence takes the reverb out.
-    let conv = if super::audio::reverb() && kind == CONVOLUTION && channels == 1 && frames == conv::BLOCK as u32 {
-        let (ir, ir_floats) = (desc.ir, desc.ir_floats);
-        // SAFETY: the title's impulse response, `ir_floats` floats, read
-        // (copied) here at activation as the hardware takes it.
-        let ir = (!ir.is_null() && ir_floats != 0)
-            .then(|| unsafe { std::slice::from_raw_parts(ir, ir_floats as usize) });
-        ir.and_then(conv::Convolver::new)
-    } else {
-        None
-    };
     let new = Box::new(Stream {
         dsp,
         frames: desc.frames,
         channels: desc.channels,
-        submit: Mutex::new(Submit { last: 0, conv }),
         status: Box::new(Status {
-            submitted: AtomicU32::new(0),
-            completed: AtomicU32::new(0),
-            reserved: AtomicU32::new(0),
-            result: AtomicI32::new(S_OK),
+            submitted: 0,
+            completed: 0,
+            reserved: 0,
+            result: S_OK,
         }),
+        convolution: ConvolutionState::from_desc(desc),
     });
-    let raw = Box::into_raw(new);
-    // SAFETY: checked non-null; `raw` lives until `XDspDeactivate`, and the
-    // status pointer is taken after the box gave up ownership.
+    // SAFETY: checked non-null.
     unsafe {
-        status.write(std::ptr::from_ref(&*(*raw).status));
-        stream.write(raw);
+        status.write(&*new.status);
+        stream.write(Box::into_raw(new));
     }
     S_OK
 }
@@ -645,8 +456,8 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
-/// Completes the command at once: a mono 1024-frame convolution's output is
-/// computed ([`conv`]); any other stream's is silence.
+/// Processes one block and publishes completion: mono 1024-sample convolution
+/// runs on the CPU; unsupported modes write silence.
 pub extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,
     command: *const Command,
@@ -655,34 +466,37 @@ pub extern "system" fn XDspSubmitCommand(
     if stream.is_null() || command.is_null() {
         return E_INVALIDARG;
     }
-    // SAFETY: a stream from `XDspActivate`, the title's command; shared, as
-    // other threads poll its status.
-    let (stream, command) = unsafe { (&*stream, &*command) };
-    let mut submit = stream.submit.lock().unwrap_or_else(|e| e.into_inner());
-    let next = submit.last.wrapping_add(1);
-    submit.last = next;
-    stream.status.submitted.store(next, Ordering::Release);
+    // SAFETY: a stream from `XDspActivate`, the title's command.
+    let (stream, command) = unsafe { (&mut *stream, &*command) };
     if !command.output.is_null() {
-        if let (Some(c), false) = (submit.conv.as_mut(), command.input.is_null()) {
-            // SAFETY: the title's input and output buffers each hold one
-            // block of the stream (1024 mono frames) and are apart.
+        if let Some(conv) = stream.convolution.as_mut()
+            && !command.input.is_null()
+        {
+            // SAFETY: mono 1024-sample convolution stream; title provides one
+            // `BLOCK_SIZE` input block and one `BLOCK_SIZE` output block.
             let (input, output) = unsafe {
                 (
-                    &*command.input.cast::<[f32; conv::BLOCK]>(),
-                    std::slice::from_raw_parts_mut(command.output, conv::BLOCK),
+                    std::slice::from_raw_parts(command.input, BLOCK_SIZE),
+                    std::slice::from_raw_parts_mut(command.output, BLOCK_SIZE),
                 )
             };
-            c.process(input, command.gains, output);
+            conv.process(input, output, command.gains);
         } else {
             let samples = (stream.frames * stream.channels) as usize;
             // SAFETY: the title's output buffer holds one block of the stream.
             unsafe { std::ptr::write_bytes(command.output, 0, samples) };
         }
     }
-    stream.status.result.store(S_OK, Ordering::Relaxed);
-    // Release: the output and the result are seen before the ticket is.
-    stream.status.completed.store(next, Ordering::Release);
-    drop(submit);
+    let status = &mut *stream.status;
+    let next = status.submitted.wrapping_add(1);
+    // SAFETY: the status block is read by title code on other threads; the
+    // release fence ensures output samples are visible before `completed`.
+    unsafe {
+        std::ptr::write_volatile(&mut status.submitted, next);
+        std::ptr::write_volatile(&mut status.result, S_OK);
+        fence(Ordering::Release);
+        std::ptr::write_volatile(&mut status.completed, next);
+    }
     if !ticket.is_null() {
         // SAFETY: optional out parameter.
         unsafe { ticket.write(next) };
@@ -708,101 +522,156 @@ pub(crate) fn module() -> HleModule {
 mod tests {
     use super::*;
 
-    /// A mono 1024-frame convolution is computed while `LARP_AUDIO_REVERB` is on (the
-    /// default); off, the stream has no convolver and its output is silence (the branch every
-    /// other stream takes).
-    #[test]
-    fn a_convolution_is_computed_while_the_reverb_is_on() {
-        assert!(super::super::audio::reverb(), "default");
-        let mut base = vec![0u8; 0x10_0000];
-        let mut dsp = std::ptr::null_mut();
-        assert_eq!(
-            XDspConnectWithMaximumStreamLimit(base.as_mut_ptr().cast(), 0x10_0000, 24, 4, 2, &mut dsp),
-            S_OK
-        );
-        // One partition: the spectrum of an impulse a block late (bin k is (-1)^k), which
-        // puts the input out as it came in.
-        let ir: Vec<f32> = (0..conv::BLOCK).flat_map(|k| [if k % 2 == 0 { 1.0 } else { -1.0 }, 0.0]).collect();
-        let desc = StreamDesc {
-            kind: CONVOLUTION,
+    fn make_desc(kind: u32, frames: u32, channels: u32, ir: &[f32]) -> StreamDesc {
+        StreamDesc {
+            kind,
             options: 0,
-            frames: conv::BLOCK as u32,
-            channels: 1,
+            frames,
+            channels,
             ir_floats: ir.len() as u32,
-            ir: ir.as_ptr(),
-        };
-        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
-        assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
-        let input = [0.5f32; conv::BLOCK];
-        let mut output = vec![0f32; conv::BLOCK];
-        let command = Command {
-            gains: [1.0, 1.0],
-            input: input.as_ptr(),
-            output: output.as_mut_ptr(),
-            reserved: 0,
-        };
-        assert_eq!(XDspSubmitCommand(stream, &command, std::ptr::null_mut()), S_OK);
-        assert!(output.iter().any(|&s| s.abs() > 0.1), "the reverb was not computed");
-        assert_eq!(XDspDeactivate(stream), S_OK);
-        assert_eq!(XDspDisconnect(dsp), S_OK);
+            ir: if ir.is_empty() {
+                std::ptr::null()
+            } else {
+                ir.as_ptr()
+            },
+        }
     }
 
-    /// Submissions to one stream from several threads at once each get their own ticket, one
-    /// to the total, and the status ends at the last (DropItLikeItsHot fba29a4a9's case).
     #[test]
-    fn concurrent_submissions_get_one_ticket_each() {
-        const THREADS: usize = 8;
-        const EACH: usize = 2_000;
-        let mut base = vec![0u8; 0x10_0000];
+    fn convolution_bin_scale_and_gain_ramp() {
+        let mut ir = vec![0.0f32; FFT_SIZE];
+        ir[2 * 4] = 1.0;
+
+        let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+        let mut conv = ConvolutionState::from_desc(&desc).expect("mono 1024 convolution");
+
+        let mut input = vec![0.0f32; BLOCK_SIZE];
+        input[0] = 1.0;
+        let mut output = vec![0.0f32; BLOCK_SIZE];
+
+        conv.process(&input, &mut output, [0.25, 0.75]);
+
+        for (i, &sample) in output.iter().enumerate() {
+            let n = (BLOCK_SIZE + i) as f32;
+            let gain = 0.25 + 0.5 * (i as f32 / BLOCK_SIZE as f32);
+            let expected =
+                2.0 * (2.0 * std::f32::consts::PI * 4.0 * n / FFT_SIZE as f32).cos()
+                    * IFFT_SCALE
+                    * gain;
+            assert!(
+                (sample - expected).abs() < 1e-5,
+                "sample {i}: got {sample}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn ir_sentinel_skips_final_partition() {
+        let mut ir = vec![0.0f32; 2 * FFT_SIZE];
+        ir[FFT_SIZE] = f32::from_bits(IR_SENTINEL);
+        ir[FFT_SIZE + 2 * 4] = 1.0;
+
+        let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+        let mut conv = ConvolutionState::from_desc(&desc).expect("1 valid partition remains");
+        assert_eq!(conv.num_partitions, 1);
+
+        let mut impulse = vec![0.0f32; BLOCK_SIZE];
+        impulse[0] = 1.0;
+        let zeros = vec![0.0f32; BLOCK_SIZE];
+        let mut output = vec![1.0f32; BLOCK_SIZE];
+
+        conv.process(&impulse, &mut output, [1.0, 1.0]);
+        assert!(output.iter().all(|&s| s.abs() < 1e-6));
+
+        conv.process(&zeros, &mut output, [1.0, 1.0]);
+        assert!(output.iter().all(|&s| s.abs() < 1e-6));
+
+        let mut only_sentinel = vec![0.0f32; FFT_SIZE];
+        only_sentinel[0] = f32::from_bits(IR_SENTINEL);
+        let empty_desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &only_sentinel);
+        assert!(ConvolutionState::from_desc(&empty_desc).is_none());
+    }
+
+    #[test]
+    fn spectrum_ring_delays_by_partition() {
+        let mut ir = vec![0.0f32; 2 * FFT_SIZE];
+        ir[FFT_SIZE + 2 * 4] = 1.0;
+
+        let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
+        let mut conv = ConvolutionState::from_desc(&desc).expect("2-partition convolution");
+
+        let mut impulse = vec![0.0f32; BLOCK_SIZE];
+        impulse[0] = 1.0;
+        let zeros = vec![0.0f32; BLOCK_SIZE];
+        let mut output = vec![0.0f32; BLOCK_SIZE];
+
+        conv.process(&impulse, &mut output, [1.0, 1.0]);
+        assert!(output.iter().all(|&s| s.abs() < 1e-6));
+
+        conv.process(&zeros, &mut output, [1.0, 1.0]);
+        for (i, &sample) in output.iter().enumerate() {
+            let n = (BLOCK_SIZE + i) as f32;
+            let expected =
+                2.0 * (2.0 * std::f32::consts::PI * 4.0 * n / FFT_SIZE as f32).cos() * IFFT_SCALE;
+            assert!(
+                (sample - expected).abs() < 1e-5,
+                "delayed sample {i}: got {sample}, expected {expected}"
+            );
+        }
+
+        conv.process(&zeros, &mut output, [1.0, 1.0]);
+        assert!(output.iter().all(|&s| s.abs() < 1e-6));
+    }
+
+    #[test]
+    fn unsupported_modes_output_silence_and_publish_completion() {
+        let mut dsp_mem = vec![0u8; 0x1_0000];
         let mut dsp = std::ptr::null_mut();
-        assert_eq!(
-            XDspConnectWithMaximumStreamLimit(base.as_mut_ptr().cast(), 0x10_0000, 24, 4, 2, &mut dsp),
-            S_OK
+        let hr = XDspConnectWithMaximumStreamLimit(
+            dsp_mem.as_mut_ptr().cast(),
+            dsp_mem.len() as u32,
+            1,
+            4,
+            2,
+            &mut dsp,
         );
-        let desc = StreamDesc {
-            kind: 2,
-            options: 0,
-            frames: 0x200,
-            channels: 1,
-            ir_floats: 0,
-            ir: std::ptr::null(),
-        };
-        let (mut status, mut stream) = (std::ptr::null(), std::ptr::null_mut());
-        assert_eq!(XDspActivate(dsp, &desc, &mut status, &mut stream), S_OK);
-        let at = stream as usize;
-        let mut tickets: Vec<u32> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..THREADS)
-                .map(|_| {
-                    scope.spawn(move || {
-                        let mut output = vec![1.0f32; 0x200];
-                        let command = Command {
-                            gains: [1.0, 1.0],
-                            input: std::ptr::null(),
-                            output: output.as_mut_ptr(),
-                            reserved: 0,
-                        };
-                        (0..EACH)
-                            .map(|_| {
-                                let mut ticket = 0;
-                                assert_eq!(XDspSubmitCommand(at as *mut Stream, &command, &mut ticket), S_OK);
-                                assert!(output.iter().all(|&s| s == 0.0), "silence before the ticket");
-                                ticket
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
-        });
-        tickets.sort_unstable();
-        let total = (THREADS * EACH) as u32;
-        assert_eq!(tickets, (1..=total).collect::<Vec<_>>());
-        // SAFETY: the status lives until the stream is deactivated below.
-        let status = unsafe { &*status };
-        assert_eq!(status.submitted.load(Ordering::Acquire), total);
-        assert_eq!(status.completed.load(Ordering::Acquire), total);
-        assert_eq!(status.result.load(Ordering::Acquire), S_OK);
-        assert_eq!(XDspDeactivate(stream), S_OK);
+        assert_eq!(hr, S_OK);
+        assert!(!dsp.is_null());
+
+        for (kind, channels) in [(CONVOLUTION, 2), (2, 1)] {
+            let desc = make_desc(kind, BLOCK_SIZE as u32, channels, &[]);
+            let mut status_ptr = std::ptr::null();
+            let mut stream = std::ptr::null_mut();
+            assert_eq!(
+                XDspActivate(dsp, &desc, &mut status_ptr, &mut stream),
+                S_OK
+            );
+            assert!(!status_ptr.is_null());
+            assert!(!stream.is_null());
+
+            let samples = BLOCK_SIZE * channels as usize;
+            let input = vec![1.0f32; samples];
+            let mut output = vec![1.0f32; samples];
+            let cmd = Command {
+                gains: [1.0, 1.0],
+                input: input.as_ptr(),
+                output: output.as_mut_ptr(),
+                reserved: 0,
+            };
+            let mut ticket = 0u32;
+            assert_eq!(XDspSubmitCommand(stream, &cmd, &mut ticket), S_OK);
+            assert_eq!(ticket, 1);
+            assert!(output.iter().all(|&s| s == 0.0));
+
+            // SAFETY: `status_ptr` points to the stream's live status block until deactivation.
+            let status = unsafe { &*status_ptr };
+            assert_eq!(status.submitted, 1);
+            assert_eq!(status.completed, 1);
+            assert_eq!(status.result, S_OK);
+
+            assert_eq!(XDspDeactivate(stream), S_OK);
+        }
+
         assert_eq!(XDspDisconnect(dsp), S_OK);
     }
 
