@@ -24,6 +24,7 @@ mod subrender;
 mod tintfix;
 mod translate;
 mod ziplogs;
+mod weather;
 
 use std::path::PathBuf;
 

@@ -271,8 +271,6 @@
     "setting.exposure.label": "Экспозиция (EV)",
     "setting.first_person.about": "Вид от первого лица пешком и в авто (встроен в игру, но без штатной кнопки). Также переключается по F7. Только билд 1.0.2.1.",
     "setting.first_person.label": "Вид от 1-го лица",
-    "setting.weather_fix.about": "Исправляет застрявшую солнечную погоду: времена года, дожди, грозы и ураганы следуют за сюжетом, а устаревшие блокировки погоды снимаются. Только версия 1.0.2.1.",
-    "setting.weather_fix.label": "Исправление динамической погоды",
     "setting.frame_generation.about": "Дополнительные кадры между реальными: от 1 до 5 на каждый кадр (от 2x до 6x; FSR и DittoSR делают 1). Требует DLSS, FSR или DittoSR.",
     "setting.frame_generation.label": "Генерация кадров",
     "setting.frame_generator.about": "Чем генерировать кадры: NVIDIA DLSS FG, AMD FSR, MVFG (встроенный, любая карта, до 6x) или DittoSR (frame_gen=1 в ini). Работает с любым апскейлером.",

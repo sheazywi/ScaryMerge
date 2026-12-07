@@ -33,6 +33,7 @@ pub mod cardmem;
 mod hostmem;
 mod drivercache;
 mod memline;
+mod memwatch;
 #[cfg_attr(feature = "diagnostics", allow(dead_code))]
 mod heapcount;
 /// The release build's counting allocator, for the binary to wrap its own in.

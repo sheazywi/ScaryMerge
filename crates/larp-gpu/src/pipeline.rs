@@ -958,6 +958,7 @@ mod created;
 pub(crate) mod host;
 mod make;
 mod manifest;
+pub(crate) use make::created_total;
 pub(crate) mod samplers;
 pub mod precompile;
 
