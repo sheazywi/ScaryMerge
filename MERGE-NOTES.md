@@ -70,9 +70,11 @@ DILIH-only extras are ported on top.** Nothing was pushed anywhere.
   (`pipeline/host.rs`, `hostcaps::lacks`), `LARP_PRETEND_GPU` and the NVIDIA-only gate in
   `dlss.rs` / `dlssfg.rs` / `reflex.rs`, and DILIH's rule that "DLSS asked" on a non-NVIDIA card
   falls back to FSR frame generation.
-- **Still dropped from larp-main's `host.rs`** by DILIH's rewrite and not restored: the
-  `LARP_DISPLAY_MODE` startup display-mode request, `set_windows_identity` / pipeline identity,
-  and `output_mode::for_planes`. Say if you want these back too.
+- **Display mode, pipeline identity, plane size (checked 2026-12-07).** These were not dropped:
+  `host.rs` carries DILIH's reworked versions, each a superset of larp-main's
+  (`LARP_DISPLAY_MODE` starts borderless via the Alt+Enter path; `WindowsIdentity` has an extra
+  `sdk` field; `output_mode::for_planes` is wrapped by the `NATIVE_OUTPUT` ultrawide override).
+  The one thing missing was larp-main's `DARNER_DISPLAY_MODE` alias, which is back.
 - DILIH `.githooks` are not installed (`core.hooksPath` is `/dev/null` in this clone).
 
 ## Shaders

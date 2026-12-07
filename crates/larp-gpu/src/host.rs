@@ -15366,7 +15366,11 @@ fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
 /// exclusive full screen shows nothing with this flip-model swap chain, see
 /// [`alt_enter`], so it is taken as borderless here).
 fn start_borderless() -> bool {
-    let mode = std::env::var("LARP_DISPLAY_MODE").unwrap_or_default().trim().to_ascii_lowercase();
+    let mode = std::env::var("LARP_DISPLAY_MODE")
+        .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     matches!(mode.as_str(), "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive")
 }
 
