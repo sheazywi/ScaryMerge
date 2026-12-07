@@ -10,14 +10,17 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (The translator's one file is 570 KiB of source.)
-const MAX_FILE_SIZE: usize = 640 * 1024;
+// (The translator's `lower.rs` and the host's `host.rs` are about 700 KiB of source each;
+// the limit was 640 KiB before larp and larp-dilih were merged.)
+const MAX_FILE_SIZE: usize = 768 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "cs",
     // Third-party C/C++ sources: D3D12 Memory Allocator (AMD, MIT) and NVIDIA Image Scaling (MIT).
     "h", "cpp",
+    // larp's setup launchers, example controls file and frame-report tools (plain text we wrote).
+    "bat", "ini", "py",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
@@ -25,6 +28,7 @@ const ALLOWED_NAMES: &[&str] = &[
     ".editorconfig",
     ".dilih-root",
     ".larp-root",
+    "CODEOWNERS",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
@@ -32,10 +36,16 @@ const ALLOWED_NAMES: &[&str] = &[
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
-const EXCEPTIONS: &[(&str, &str)] = &[(
-    "crates/larp-formats/src/bcpack-tables.bin",
-    "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
-)];
+const EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "crates/larp-formats/src/bcpack-tables.bin",
+        "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
+    ),
+    (
+        "apps/larp/src/hud_virtual.rs",
+        "larp's own HUD-patch instruction bytes written as hex literals, not game data (owner's decision at the larp/larp-dilih merge, 2026-12-07)",
+    ),
+];
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
