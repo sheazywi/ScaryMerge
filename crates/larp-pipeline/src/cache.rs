@@ -261,6 +261,28 @@ mod tests {
     }
 
     #[test]
+    fn stale_tmp_file_does_not_poison_conversion() {
+        let dir = TestDir::new();
+        let cache = &dir.0;
+        let converter = TestConverter(|input: &[u8]| Ok(input.to_vec()));
+        let key = CacheKey::new(&converter, b"stale-tmp");
+        let path = cache.path_for(&key);
+        let out_dir = path.parent().unwrap();
+        std::fs::create_dir_all(out_dir).unwrap();
+        // Occupy the next batch of temp names this process would generate so
+        // the write path is guaranteed to hit a stale `.tmp-*` file.
+        let base = TMP_COUNTER.load(Ordering::Relaxed);
+        for i in base..base + 64 {
+            let stale = out_dir.join(format!(".tmp-{}-{i}", std::process::id()));
+            std::fs::write(&stale, b"junk").unwrap();
+        }
+        let published = cache
+            .get_or_convert(&converter, b"stale-tmp")
+            .expect("stale .tmp file must not fail the conversion");
+        assert_eq!(std::fs::read(&published).unwrap(), b"stale-tmp");
+    }
+
+    #[test]
     fn failed_conversion_can_be_retried() {
         let dir = TestDir::new();
         let calls = AtomicUsize::new(0);
