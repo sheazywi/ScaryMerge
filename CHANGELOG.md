@@ -120,8 +120,9 @@ it changes speed or behaviour:
   so within a priority the workers now start the oldest submitted batch first, and in a batch its costliest reads
   first, instead of sharing themselves fairly between the queues (which made every batch in flight finish late when
   the workers were all busy). The weighted round robin between priorities, the staging limit and the head-of-line
-  bypass stay; status entries and first-failure reporting are unchanged. A submit wakes one idle worker per read it
-  adds instead of all of them. `LARP_DSTORAGE_ORDER=fair` and `LARP_DSTORAGE_WAKE=all` go back.
+  bypass stay; status entries and first-failure reporting are unchanged. `LARP_DSTORAGE_ORDER=fair` goes back.
+  `LARP_DSTORAGE_WAKE=one` (a submit wakes one idle worker per read instead of all) stays off: one run with it sat
+  at the loading screen.
 
 
 ## 1.2.3 (2026-12-07)
