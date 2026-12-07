@@ -57,11 +57,22 @@ DILIH-only extras are ported on top.** Nothing was pushed anywhere.
 - **Dormant DILIH modules.** Some DILIH modules compile but nothing calls them, because the
   feature that used them was an overlap where upstream won. They are harmless; wire them in or
   delete them later.
-- **Lost i18n strings.** DILIH-added translation strings in the sharpen, cardmem, hostmem and
-  planes areas were lost where upstream's version of those files was kept. Not yet checked how
-  the UI renders those labels.
-- **`host.rs` capability detection.** DILIH's extra capability-detection paths were not carried
-  over where they depended on the dropped Skodar / Streamline code.
+- **i18n (restored 2026-12-07).** The four files `sharpen.rs`, `cardmem.rs`, `hostmem.rs` and
+  `planes.rs` had lost their upstream `larp_core::i18n` calls (the merge had taken DILIH's
+  plain-English versions). The calls are back. Sharpen's status line names the active sharpener
+  (CAS or NIS), so it uses four new keys (`status.sharpen_failed`, `status.sharpen_on_dlss`,
+  `status.sharpen_on_dlss_mode`, `status.sharpen_ditto`) in all ten locales. The first three are
+  derived from the existing NIS translations; the `status.sharpen_ditto` translations are mine and
+  have not been reviewed by a native speaker. The older `status.sharpen_nis*` keys are now unused.
+- **Capability detection (ported 2026-12-07).** DILIH's `hostcaps` module was already wired into
+  `host.rs` (mesh shaders, GPU upload heaps, vendor line / wave width). Ported on top of
+  larp-main's files: the per-pipeline check of a pipeline's features against the card
+  (`pipeline/host.rs`, `hostcaps::lacks`), `LARP_PRETEND_GPU` and the NVIDIA-only gate in
+  `dlss.rs` / `dlssfg.rs` / `reflex.rs`, and DILIH's rule that "DLSS asked" on a non-NVIDIA card
+  falls back to FSR frame generation.
+- **Still dropped from larp-main's `host.rs`** by DILIH's rewrite and not restored: the
+  `LARP_DISPLAY_MODE` startup display-mode request, `set_windows_identity` / pipeline identity,
+  and `output_mode::for_planes`. Say if you want these back too.
 - DILIH `.githooks` are not installed (`core.hooksPath` is `/dev/null` in this clone).
 
 ## Shaders

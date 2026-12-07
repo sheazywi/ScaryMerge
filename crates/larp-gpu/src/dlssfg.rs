@@ -215,10 +215,11 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
 /// can generate, else FSR where it can.
 fn chosen() -> Generator {
     match ASKED_GENERATOR.load(Relaxed) {
-        1 => Generator::Dlss,
+        1 if crate::vendor::vendor() == crate::vendor::NVIDIA => Generator::Dlss,
         2 => Generator::Fsr,
         3 => Generator::Mvfg,
         4 => Generator::Ditto,
+        // DLSS asked on another card (AMD, Intel), where it is not there: FSR's
         _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
         _ => Generator::Dlss,
     }
@@ -413,6 +414,9 @@ pub fn prepare() -> Vec<String> {
 /// The most frames NGX's feature generates to one of the title's, or why
 /// it is not there.
 fn available_dlss() -> Result<u32, String> {
+    if crate::hostcaps::pretend_pascal() {
+        return Err("LARP_PRETEND_GPU=pascal: a GeForce GTX card has no DLSS frame generation".to_owned());
+    }
     let ngx = crate::dlss::ngx().ok_or("NGX is not ready (DLSS's line says why)")?;
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
