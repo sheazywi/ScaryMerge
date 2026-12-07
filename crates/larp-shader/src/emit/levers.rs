@@ -74,7 +74,7 @@ pub(super) fn w32_dst_reads() -> bool {
 /// (`LARP_MINMAX_NONZERO=1`): one of them is a constant whose magnitude bits are not
 /// all zero (a denormal or NaN counts), so the two are never both zeros.
 pub(super) fn minmax_skips(m: &Module, a: V, b: V) -> bool {
-    once!("LARP_MINMAX_NONZERO") && never_both_zero(m.float_k(a), m.float_k(b))
+    once!("LARP_MINMAX_NONZERO") && never_both_zero(m.strict_float_k(a), m.strict_float_k(b))
 }
 
 fn never_both_zero(a: Option<f32>, b: Option<f32>) -> bool {
@@ -196,7 +196,7 @@ impl Lower<'_> {
         if !colour_guard_on() {
             return f;
         }
-        if let Some(k) = self.s.m.float_k(f) {
+        if let Some(k) = self.s.m.strict_float_k(f) {
             return self.s.m.f32(guarded_bits(k.to_bits()));
         }
         let c = self.cur;
@@ -227,7 +227,7 @@ impl Lower<'_> {
             return None;
         }
         let m = &self.s.m;
-        let side = |x: V| (finite && m.assumed_finite(x, 8), m.float_k(x));
+        let side = |x: V| (finite && m.assumed_finite(x, 8), m.strict_float_k(x));
         let test = zero_test(neutral, finite, side(a), side(b));
         let c = self.cur;
         let tested = match test {

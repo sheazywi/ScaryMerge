@@ -641,7 +641,7 @@ impl Module {
 
     /// The value of a 32-bit float that is a constant, given as one or as a
     /// cast of an integer constant.
-    pub(crate) fn float_k(&self, v: V) -> Option<f32> {
+    pub(crate) fn strict_float_k(&self, v: V) -> Option<f32> {
         let (v, cast) = match v {
             V::Inst(i) => match self.insts[i as usize].op {
                 Op::Cast(Cast::Bitcast, x) => (x, true),
@@ -666,7 +666,7 @@ impl Module {
     /// another lane's copy of one; `depth` instructions deep at most. An assumption, not a
     /// proof: a float texture or buffer can hold an infinity or NaN.
     pub(crate) fn assumed_finite(&self, v: V, depth: u32) -> bool {
-        if self.float_k(v).is_some_and(f32::is_finite) {
+        if self.strict_float_k(v).is_some_and(f32::is_finite) {
             return true;
         }
         let (Some(depth), V::Inst(i)) = (depth.checked_sub(1), v) else { return false };

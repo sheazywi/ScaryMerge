@@ -356,55 +356,49 @@ pub struct Capacities {
     pub backbuffer_budget: [(usize, u8, u32); 2],
 }
 
-/// The title's range allocator with 16-bit node indices (its node array
-/// `[+0x908F020]`, 20-byte nodes on two doubly linked lists between a head
-/// and a tail sentinel; each slot's 48-byte record at `[+0x908EFF0]` names
-/// a node for each of its two ranges), and the race that breaks its lists.
-///
-/// `slot_ensure(owner, size, slot)` reads a slot's two range sizes with no
-/// lock held, then frees and allocates each range through functions that
-/// each take the allocator's lock for themselves. The allocation zeroes the
-/// slot's size and writes its node in place without freeing it. Two worker
-/// threads that ensure the same slot at once both find it too small and
-/// both allocate its node, which links a live node twice; the lists then
-/// hold a cycle (a worker walks it forever in the allocation's search, the
-/// frame never begins and the title's watchdog writes to 0 at +0x2215C35)
-/// or a -1 link (a write far off the array). Holding the lock across the
-/// whole of `slot_ensure`, and so across `+0xBC0750` it ends in, keeps the
-/// lists whole: the lock is recursive, and nothing `slot_ensure` reaches
-/// takes another lock or waits. A second worker can still resize a slot
-/// right after the first, as the title's own order allows.
-///
-/// Found and fixed in victory (lobomfz/VIctory-xmem issues 57 and 142,
-/// pull request 466); the offsets are this build's.
+/// The title's 16-bit range allocator, whose two defects are issue #395's:
+/// the slot ensure reads a slot's two sizes outside the allocator's lock and
+/// only then runs helpers that each lock around themselves, so two workers
+/// can both pass the size test on one slot and overwrite a live node (the
+/// lists take a cycle: a walker spins, or a link becomes -1); and
+/// `is_free_node` accepts -1 as an index, which the merge then scales by the
+/// node's 20 bytes into a write far outside the array. Both fixes are ported
+/// from Victory-xmem (`crates/victory-loader/src/range_allocator.rs`,
+/// upstream PR #466, by vMohammad24, GPL-3.0-or-later; ported 2026-12-06):
+/// same sites, same mechanism, with the detour's relay and copy of the
+/// displaced instructions built by `larp_loader::detour` (`apps/larp`
+/// `hooks.rs` `range_allocator`).
 #[derive(Debug, Clone, Copy)]
 pub struct RangeAllocator {
-    /// `slot_ensure(owner, size, slot) -> u64` (`0x140BC0380`), whose only
-    /// caller is `+0x82CD41`. Its entry: four pushes and the frame's
-    /// allocation.
+    /// `slot_ensure(this, size, slot) -> usize` (`+0xBC0380`, `.pdata`
+    /// `0xBC0380..0xBC0442`, one caller at `+0x82CD41`): reads slot A's and
+    /// slot B's sizes, then frees and allocates on whichever is short, and
+    /// ends in a tail call that reads the slot again. Wrapped whole so the
+    /// read, the four helper calls and the tail call are one step under the
+    /// allocator's lock.
     pub slot_ensure: Function,
-    /// Offsets in the image of the allocator's lock token
-    /// (`0x1476B8E70`), and of `sys_cs_enter(token)` and
-    /// `sys_cs_leave(token)`, the title's recursive lock, owned by the
-    /// thread id it caches at +0x1454 of the thread's TLS block (the same
-    /// functions as the pager's `lock_fn` and `unlock_fn`).
+    /// Offset in the image of the allocator's recursive critical section:
+    /// the lock object, its lock entry (`+0x4B40`, which counts its owner's
+    /// re-entries) and its unlock entry (`+0x4D9DAB0`). The helpers the slot
+    /// ensure calls take the same object, so the wrapper's lock nests.
+    pub lock_object: usize,
     pub lock: usize,
-    pub lock_fn: usize,
-    pub unlock_fn: usize,
-    /// Offset in the image of the head sentinel's index (a u16;
-    /// `0x14908F030`): the node count less two, with the tail sentinel's
-    /// right after it (the count less one). No node lies above the tail.
-    pub head: usize,
-    /// In `is_free_node(index)` (`0x140AD52D0`), `cmp [head], cx; je` (`66
-    /// 39 0D disp32 74 0A`, the displacement aimed at `head`): an index is
-    /// free if it is not below the first free slot and is neither
-    /// sentinel, so 0xFFFF, the link of a node off the lists, counts as
-    /// free, and a free that meets one merges with node 0xFFFF, past the
-    /// array. `jbe` in place of `je` refuses every index from the head up.
-    /// Hardening for a list that is already broken, not a repair: such a
-    /// free then faults where it reads the 0xFFFF link, in place of
-    /// writing past the array and going on.
-    pub is_free_node_head: usize,
+    pub unlock: usize,
+    /// `is_free_node`'s head check (`+0xAD52DB`), `je` -> `jbe`: the two
+    /// list heads are the array's last two nodes (`capacity-2`,
+    /// `capacity-1`), so "from the lower head up" is exactly the out-of-range
+    /// half, -1 included, and every legal node index means what it did.
+    pub is_free_node_head: Load,
+    /// Offsets in the image of the allocator's globals: the node array's
+    /// capacity (u32, `+0x908F01C`), the free-range watermark (u16,
+    /// `+0x908F02E`) and the two reserved list heads (u16,
+    /// `+0x908F030`/`+0x908F032`), which the init at `+0x5BA9270` sets to
+    /// the capacity's last two nodes. Logged once at the first slot ensure,
+    /// to see on the running image that they are what the patch assumes.
+    pub capacity: usize,
+    pub watermark: usize,
+    pub head_a: usize,
+    pub head_b: usize,
 }
 
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
@@ -1276,6 +1270,9 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
+    /// The title's 16-bit range allocator: its slot ensure wrapped in the
+    /// allocator's own lock, and its free-node check made to reject the -1
+    /// link (issue #395, `apps/larp` `hooks.rs` `range_allocator`).
     pub range_allocator: Option<RangeAllocator>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
@@ -1717,14 +1714,26 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x5EB_278D, [0x4C, 0x8D, 0x05]),
         ],
     }),
+    // push rsi, rdi, rbp, rbx; sub rsp, 28h; mov ebp, [r8+4]; mov rdi, r8.
     range_allocator: Some(RangeAllocator {
-        // push rsi; push rdi; push rbp; push rbx; sub rsp, 28h.
-        slot_ensure: Function { rva: 0xBC_0380, entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28], rip_relative: &[] },
-        lock: 0x76B_8E70,
-        lock_fn: 0x4B40,
-        unlock_fn: 0x4D9_DAB0,
-        head: 0x908_F030,
-        is_free_node_head: 0xAD_52DB,
+        slot_ensure: Function {
+            rva: 0xBC_0380,
+            entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x41, 0x8B, 0x68, 0x04, 0x4C, 0x89, 0xC7],
+            rip_relative: &[],
+        },
+        lock_object: 0x76B_8E70,
+        lock: 0x4B40,
+        unlock: 0x4D9_DAB0,
+        // cmp word [908F030h], cx; je short (the free node's head check).
+        is_free_node_head: Load {
+            rva: 0xAD_52DB,
+            old: &[0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x74, 0x0A],
+            new: &[0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x76, 0x0A],
+        },
+        capacity: 0x908_F01C,
+        watermark: 0x908_F02E,
+        head_a: 0x908_F030,
+        head_b: 0x908_F032,
     }),
     upscaler_mode: Some(UpscalerMode {
         pick: Function {
