@@ -121,7 +121,7 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
-    fn make(&self) {
+    pub(crate) fn make(&self) {
         if self.made.get().is_some() {
             return;
         }

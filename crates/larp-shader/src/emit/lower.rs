@@ -36,12 +36,6 @@ mod perm;
 /// Translation levers behind `LARP_*` switches, a child module likewise.
 #[path = "levers.rs"]
 mod levers;
-/// Analyses of lanes and waves made before lowering, a child module likewise.
-#[path = "lanes.rs"]
-mod lanes;
-#[allow(clippy::wildcard_imports)]
-use lanes::*;
-pub(super) use lanes::wave_local;
 
 type Why = &'static str;
 

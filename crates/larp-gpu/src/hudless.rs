@@ -55,8 +55,7 @@ pub(crate) fn wanted() -> bool {
             tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off");
         }
     }
-    // Streamline tags its own HUD-less colour (`crate::dlssfg` `streamline_frame`).
-    !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0 && !crate::streamline::active()
+    !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0
 }
 
 /// The host textures of the last presents (their addresses): the textures

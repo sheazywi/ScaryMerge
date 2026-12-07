@@ -80,8 +80,10 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
     let began = Instant::now();
     let (key, folder) = key().ok_or("no host device or no cache folder")?;
     let dir = super::blobs::dir().ok_or("no cache folder")?;
-    let list = super::created::list();
-    let used = super::created::keys(super::created::USED);
+    let mut list = Vec::new();
+    super::created::visit_list(|listed| list.push(listed));
+    // The graphics pipelines draws of earlier runs used (larp's `drawn-pipelines.txt`).
+    let used = super::created::drawn();
     let stamp = format!(
         "translation {key}\nblobs {folder}\nlisted {}\nused {}\nmode {}\n",
         list.len(),
@@ -99,7 +101,7 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
     let order = ordered(&list, &used, used_only);
     let bytes = super::created::container_bytes();
     let mut stored = super::created::ListedShaders::new(&bytes);
-    let with_variant = super::created::keys(super::created::QUAD);
+    let with_variant = super::created::quads();
     let mut todo: Vec<Arc<Pending>> = Vec::new();
     for &i in &order {
         let l = &list[i];

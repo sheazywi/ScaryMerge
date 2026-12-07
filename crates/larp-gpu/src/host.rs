@@ -2104,12 +2104,6 @@ fn create() -> windows::core::Result<Host> {
     // And NVIDIA's Aftermath takes no device made before it was enabled.
     #[cfg(feature = "aftermath")]
     crate::aftermath::enable();
-    // And NVIDIA's driver applies this program's profile to the process,
-    // which has the shader heap setting from here on.
-    crate::nvprofile::apply();
-    // And Skodar (Streamline), where its frame generation was chosen, takes
-    // the device and makes the graphics queue's proxy from it.
-    crate::skodar::init();
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer under its switch, in every build: a fault that
@@ -2165,6 +2159,11 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
+        // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
+        // loaded before the device. Unset, nothing of it is loaded or run.
+        if crate::slfg::backend_streamline() {
+            crate::slfg::init();
+        }
         let native = !on_wine();
         // PIX can also launch this process with the GPU capturer already loaded.
         let pix = native
@@ -2187,10 +2186,10 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // Through Skodar's (Streamline's) proxy of the device where its
-        // frame generation runs (the native queue behind it, for all of ours).
-        let queue: ID3D12CommandQueue = match crate::skodar::device_made(&device) {
-            Some(native) => native,
+        // With Streamline's frame generation the direct queue is made through
+        // its device proxy (the native queue behind it is ours to submit on).
+        let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
+            Some(queue) => queue,
             None => device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ..Default::default()
@@ -3021,7 +3020,7 @@ fn record_twin_copy(
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let mark = crate::pipeline::cache_dir().map(|d| d.join(DRED_MARK));
+        let mark = crate::pipeline::blobs_dir().map(|d| d.join(DRED_MARK));
         let marked = mark.as_ref().is_some_and(|m| m.exists());
         let on = dred_wanted(std::env::var("LARP_D3D12_DRED").ok().as_deref(), marked);
         if on && marked && std::env::var_os("LARP_D3D12_DRED").is_none() {
@@ -3052,7 +3051,7 @@ fn dred_next_start() -> &'static str {
     if std::env::var("LARP_D3D12_DRED").as_deref() == Ok("0") {
         return "; no breadcrumbs (device-removed data off by LARP_D3D12_DRED=0)";
     }
-    match crate::pipeline::cache_dir().map(|d| std::fs::write(d.join(DRED_MARK), b"")) {
+    match crate::pipeline::blobs_dir().map(|d| std::fs::write(d.join(DRED_MARK), b"")) {
         Some(Ok(())) => {
             "; no breadcrumbs (device-removed data was off: the next start turns it on once; LARP_D3D12_DRED=1              always)"
         }
@@ -13204,6 +13203,14 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+const BUFFERS: u32 = 2;
+
+/// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
+/// frame generation owns it (`crate::slfg::buffers`).
+fn buffers() -> u32 {
+    if crate::slfg::ready() { crate::slfg::buffers() } else { BUFFERS }
+}
+
 /// Whether the swap chain was made to present without waiting for the
 /// screen's refresh and with tearing allowed (the system says it can:
 /// `DXGI_FEATURE_PRESENT_ALLOW_TEARING`). A present that names it goes to the
@@ -14239,10 +14246,11 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(crate::dlssfg::swap_chain_buffers(), width, height, format, swap_chain_flags())
+                    .ResizeBuffers(buffers(), width, height, format, swap_chain_flags())
             };
             match resized {
                 Ok(()) => {
@@ -14267,7 +14275,12 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now) {
+        // Streamline's frame generation (`crate::slfg`): the swap chain is
+        // its own and generates at our present; larp's own stays out.
+        let streamline = crate::slfg::live();
+        if !streamline
+            && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
+        {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -14379,11 +14392,16 @@ impl Host {
             {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
+                if streamline {
+                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                }
                 presented(p.swap_chain.Present(0, present_flags()));
+                if streamline {
+                    crate::slfg::after_present();
+                }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
                 }
-                crate::skodar::presented();
             }
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
@@ -14406,12 +14424,7 @@ impl Host {
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
-            let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            // With Streamline, its proxy: the swap chain made through it is
-            // Streamline's, which presents and paces DLSS-G's frames.
-            if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
-                factory = proxy;
-            }
+            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
             let mut tearing = windows::core::BOOL(0);
@@ -14463,32 +14476,30 @@ impl Host {
                     Quality: 0,
                 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                // Two, or more where DLSS generates 3x or 4x (`crate::dlssfg`).
-                BufferCount: crate::dlssfg::swap_chain_buffers(),
+                BufferCount: buffers(),
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // Through Skodar's (Streamline's) proxies where its frame
-            // generation runs: its swap chain then shows the frames it makes.
-            let proxied = crate::skodar::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy
-                    .CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)
-                    .and_then(|s| s.cast::<IDXGISwapChain3>())
+            // With Streamline's frame generation: through its factory proxy
+            // and on its queue proxy, so the swap chain is its proxy.
+            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
             let swap_chain = match proxied {
                 Some(Ok(swap_chain)) => {
-                    crate::skodar::swap_chain_made(true, None);
+                    crate::slfg::swap_chain_made(true, None);
                     swap_chain
                 }
-                made => {
-                    if let Some(Err(e)) = &made {
-                        crate::skodar::swap_chain_made(false, Some(e));
-                    }
+                Some(Err(e)) => {
+                    crate::slfg::swap_chain_made(false, Some(&e));
                     factory
                         .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                         .cast::<IDXGISwapChain3>()?
                 }
+                None => factory
+                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                    .cast::<IDXGISwapChain3>()?,
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -14676,27 +14687,6 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
-    /// The NVIDIA display driver's version as NVIDIA names it (`61664` for 616.64) on native
-    /// Windows; `None` for other cards and under Wine. From gamingwithhomie/larp PR #452
-    /// (ZerefDragnee1l).
-    pub(crate) fn nvidia_driver_version(&self) -> Option<u32> {
-        static VERSION: OnceLock<Option<u32>> = OnceLock::new();
-        *VERSION.get_or_init(|| {
-            if on_wine() {
-                return None;
-            }
-            let adapter = self.adapter.as_ref()?;
-            // SAFETY: a descriptor query on the live adapter.
-            let desc = unsafe { adapter.GetDesc1() }.ok()?;
-            if desc.VendorId != 0x10de {
-                return None;
-            }
-            // SAFETY: asks the user-mode driver's version for IDXGIDevice on this adapter.
-            let umd = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }.ok()?;
-            Some(crate::shader_replace::nvidia_version(umd as u64))
-        })
-    }
-
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does

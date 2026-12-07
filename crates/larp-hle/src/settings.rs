@@ -22,7 +22,9 @@
 //! at the launch by its environment variable and is in neither the file nor
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
+mod extra;
 mod file;
+mod look;
 mod menu;
 mod share;
 

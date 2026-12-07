@@ -865,14 +865,6 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
-/// NVIDIA's version (`61664` for 616.64) of the user-mode driver version DXGI gives
-/// (`a.b.1c.dddd`, e.g. 32.0.16.1664): the last digit of `c` and `d`.
-pub(crate) fn nvidia_version(umd: u64) -> u32 {
-    let (c, d) = ((umd >> 16) & 0xffff, umd & 0xffff);
-    ((c % 10) * 10_000 + d) as u32
-}
-
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NvidiaShadowPolicy {
     UseO3,
