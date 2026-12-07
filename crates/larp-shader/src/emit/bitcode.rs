@@ -1599,7 +1599,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod dilih_tests {
     use super::*;
 
     #[test]

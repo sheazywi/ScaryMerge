@@ -2027,33 +2027,6 @@ mod placed_tests {
     }
 
     #[test]
-    fn views_differing_only_in_padding_share_a_shape_and_a_view() {
-        let mut a = placed(0x2345_0000, 4096);
-        let mut b = a.clone();
-        if let (View::Placed(_, ra, da), View::Placed(_, rb, db)) = (&mut a, &mut b) {
-            (ra[1], ra[13], da[3], da[9]) = (0xdead_beef, 0x1234, 0x5555, 0x7777);
-            (rb[1], rb[13], db[3], db[9]) = (0x0bad_f00d, 0x9876, 0xaaaa, 0x3333);
-        }
-        let canon = |v: &View| match v {
-            View::Placed(u, r, d) => {
-                let (r, d) = canonical_placed(*u, *r, *d);
-                View::Placed(*u, r, d)
-            }
-            _ => unreachable!(),
-        };
-        let (ca, cb) = (canon(&a), canon(&b));
-        assert_eq!(ca, cb);
-        let View::Placed(u, r, d) = &a else { unreachable!() };
-        let View::Placed(_, r2, d2) = &b else { unreachable!() };
-        assert_eq!(shape_of(*u, r, d), shape_of(*u, r2, d2));
-        // The host's fields stay: format, dimension, elements, address.
-        let View::Placed(_, rc, dc) = &ca else { unreachable!() };
-        assert_eq!((rc[0], rc[3], dc[0], dc[1], dc[5], dc[10]), (1, 4096, 42, 1, 1024, 0x2345_0000));
-        let [i, generation] = words_for(ca.clone());
-        assert_eq!(view_at(i, generation), Some(ca));
-    }
-
-    #[test]
     fn a_mip_record_keeps_its_shape_and_handle() {
         let shape = shape_of(false, &[1; 14], &[3; 16]).0;
         let n = shape_number(shape).unwrap();

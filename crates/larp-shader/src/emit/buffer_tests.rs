@@ -988,6 +988,7 @@ mod gpu {
         words.extend_from_slice(&buffer_store_dword(0, 12, 0));
         words.push(S_ENDPGM);
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ms,
             wave64: false,
             vgprs: 8,
@@ -1141,6 +1142,7 @@ mod gpu {
             slot: 1,
         };
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,

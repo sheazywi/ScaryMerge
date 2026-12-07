@@ -1,1 +1,5 @@
 target/
+
+# Replacement shader sources are kept outside the repository (docs/asset-policy.md);
+# the build reads them from the folder LARP_SHADERS_DIR names (the one holding replace\).
+/shaders/

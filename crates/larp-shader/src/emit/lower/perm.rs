@@ -349,6 +349,7 @@ mod tests {
             words.extend_from_slice(&buffer_store_dword(0, 8, 0));
             words.push(S_ENDPGM);
             lower_validated(NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Cs,
                 wave64: false,
                 vgprs: 8,
@@ -782,6 +783,7 @@ mod tests {
                     S_ENDPGM,
                 ]);
                 let shader = lower_validated(NativeProgram {
+                    postfx: Vec::new(),
                     stage: HwStage::Cs,
                     wave64: false,
                     vgprs: vgprs as u16,
@@ -852,6 +854,7 @@ mod tests {
                     S_ENDPGM,
                 ]);
                 NativeProgram {
+                    postfx: Vec::new(),
                     stage: HwStage::Cs,
                     wave64: false,
                     vgprs,

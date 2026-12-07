@@ -237,7 +237,7 @@ pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT
 }
 
 #[cfg(test)]
-mod tests {
+mod dilih_tests {
     use super::*;
 
     #[test]

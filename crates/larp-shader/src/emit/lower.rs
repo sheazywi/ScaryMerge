@@ -15674,6 +15674,7 @@ mod int_image_load_tests {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
