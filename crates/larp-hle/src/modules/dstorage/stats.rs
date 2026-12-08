@@ -34,6 +34,8 @@ pub(super) enum Served {
     Decoded,
     /// Its decoded bytes came from the store.
     Stored,
+    /// Its destination held them already (`LARP_DSTORAGE_SAME`).
+    Same,
     Failed,
 }
 
@@ -88,8 +90,8 @@ mod on {
     }
 
     const PHASES: usize = 5;
-    /// Plain, decoded, stored (failed requests are counted, not timed).
-    const SERVED: usize = 3;
+    /// Plain, decoded, stored, same (failed requests are counted, not timed).
+    const SERVED: usize = 4;
     /// Kinds: plain, zlib, BCPack by BC format (2 + format), zlib then
     /// BCPack (18 + format).
     const KINDS: usize = 34;
@@ -177,6 +179,7 @@ mod on {
             Served::Plain => 0,
             Served::Decoded => 1,
             Served::Stored => 2,
+            Served::Same => 3,
             Served::Failed => {
                 FAILED.fetch_add(1, Relaxed);
                 return;
@@ -271,7 +274,7 @@ mod on {
             sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], sizes[6], sizes[7]
         );
         let mut busy = 0;
-        let served: Vec<String> = ["plain", "decoded", "from the store"]
+        let served: Vec<String> = ["plain", "decoded", "from the store", "already there"]
             .iter()
             .enumerate()
             .map(|(s, what)| {

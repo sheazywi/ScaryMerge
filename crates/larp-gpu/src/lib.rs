@@ -17,6 +17,7 @@
 
 mod submitzones;
 pub mod framewaits;
+pub mod tonemap;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
@@ -63,6 +64,8 @@ pub mod dlssfg;
 pub mod dof;
 pub mod mfg;
 pub mod slfg;
+mod gbuffer;
+mod rrdecode;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;

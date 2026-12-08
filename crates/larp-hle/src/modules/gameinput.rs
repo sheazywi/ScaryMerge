@@ -466,17 +466,61 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// The key that switches first person (`first_person`): F7, or what
+/// `LARP_FIRST_PERSON_KEY` names (`F1`..`F12`, a letter or digit; `off` for
+/// none), e.g. where a mod menu opens on F7 too.
+fn first_person_key() -> Option<u8> {
+    static KEY: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| first_person_key_of(std::env::var("LARP_FIRST_PERSON_KEY").ok().as_deref()))
+}
+
+/// [`first_person_key`] for the variable's text (`None`: unset, F7).
+fn first_person_key_of(text: Option<&str>) -> Option<u8> {
+    let Some(text) = text else { return Some(0x76) };
+    let key = parse_key(text);
+    if key.is_none() && !matches!(text.trim().to_ascii_lowercase().as_str(), "off" | "none" | "0" | "") {
+        tracing::warn!("LARP_FIRST_PERSON_KEY={text}: not F1..F12, a letter or a digit; first person has no key");
+    }
+    key
+}
+
+/// A virtual key by name: `F1`..`F12`, or one letter or digit.
+fn parse_key(text: &str) -> Option<u8> {
+    let t = text.trim().to_ascii_uppercase();
+    if let Some(n) = t.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=12).contains(n)) {
+        return Some(0x6F + n);
+    }
+    match t.as_bytes() {
+        [c] if c.is_ascii_alphanumeric() => Some(*c),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod first_person_key_tests {
+    use super::first_person_key_of;
+
+    #[test]
+    fn f7_unless_another_key_or_none_is_named() {
+        assert_eq!(first_person_key_of(None), Some(0x76));
+        assert_eq!(first_person_key_of(Some("F1")), Some(0x70));
+        assert_eq!(first_person_key_of(Some("f12")), Some(0x7B));
+        assert_eq!(first_person_key_of(Some("v")), Some(b'V'));
+        assert_eq!(first_person_key_of(Some("off")), None);
+        assert_eq!(first_person_key_of(Some("F13")), None);
+    }
+}
+
 /// Extracts the settings-menu action bitmask, digital gamepad button bitmask
 /// (excluding analog stick/trigger axes), and raw keyboard virtual keys for
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
+    const KEYS: [(u8, u32); 14] = [
         (0x79, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -507,6 +551,9 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if first_person_key().is_some_and(|vk| keys.iter().any(|k| k.virtual_key == vk)) {
+        held |= menu::FIRST_PERSON;
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.

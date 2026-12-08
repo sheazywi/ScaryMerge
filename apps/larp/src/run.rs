@@ -44,6 +44,13 @@ pub fn run(
     ));
     let images = cfg.cache_subdir("images")?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
+    // The HDR tone mapping's shaders are read with the replacements, before the
+    // settings are loaded: the file's choice of a tone mapper is taken now.
+    if let Some(mapper) = larp_hle::settings::layer_value(&settings, "hdr_tonemap")
+        .and_then(|v| larp_gpu::tonemap::tone_mapper_of(&v))
+    {
+        larp_gpu::tonemap::ask(0, Some(f64::from(mapper)));
+    }
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
@@ -260,6 +267,9 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    // The pause menu's Exit Game (`exit_game`, off by default; build 1.0.2.1).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::exitgame::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.

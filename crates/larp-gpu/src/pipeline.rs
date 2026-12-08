@@ -64,6 +64,8 @@ pub(crate) struct Shader {
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
+    pub(crate) cull: bool,
 }
 
 impl std::fmt::Debug for Shader {
@@ -112,6 +114,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
+                cull: crate::cullfirst::of_container(stage, bytes),
             })
         })
         .clone()
@@ -380,6 +383,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Vec::new(),
         translated,
         quad: OnceLock::new(),
+        cull: false,
     }))
 }
 
@@ -640,10 +644,28 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     if hashes.is_empty() {
         return None;
     }
+    // (`LARP_CULL_FIRST`) The culling chain is never skipped: draws would read another frame's counts.
+    if crate::cullfirst::on() && shaders.iter().any(|shader| shader.cull) {
+        return None;
+    }
     shaders
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
         .map(|shader| shader.hash.as_str())
+}
+
+/// When the host refused the title's pipeline `this` for good (no host pipeline will be made):
+/// its shaders, by stage, hash and the title's name.
+pub(crate) fn refused(this: This) -> Option<String> {
+    if this.is_null() || !make::refused(&pipeline(this).host) {
+        return None;
+    }
+    let named: Vec<String> = pipeline(this)
+        .shaders
+        .iter()
+        .map(|s| format!("{} {} {}", s.stage, s.hash, make::entry_name(&s.container).unwrap_or("?")))
+        .collect();
+    Some(named.join(", "))
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {

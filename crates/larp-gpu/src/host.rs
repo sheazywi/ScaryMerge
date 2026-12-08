@@ -14873,6 +14873,7 @@ impl Meter {
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
         crate::memwatch::start();
+        crate::drivercache::second(); // `LARP_DRIVER_CACHE_TRIM`, `LARP_MEMORY_LINE`
         crate::heapfeed::line(frames);
         copy_line(frames);
         presents_ahead_line();
@@ -15081,6 +15082,11 @@ impl Meter {
                     );
                 }
             }
+        }
+        // Not while the window covers its monitor: the caption is not seen there, and a text
+        // change each second can take it out of independent flip and back (a once-a-second flicker).
+        if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return;
         }
         if self.caption.is_none() {
             // The window's own text, read without a message.
@@ -15557,8 +15563,8 @@ impl Host {
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
             if start_borderless() {
-                // As Alt+Enter: posted, so the window's own thread switches it.
-                let _ = PostMessageW(Some(hwnd), WM_SYSKEYDOWN, WPARAM(0x0D), LPARAM(1 << 29));
+                // As Alt+Enter, but never a toggle back: posted, so the window's own thread switches it.
+                let _ = PostMessageW(Some(hwnd), WM_SYSKEYDOWN, WPARAM(0x0D), LPARAM((1 << 29) | SET_BORDERLESS));
                 tracing::info!("display mode: borderless at start (LARP_DISPLAY_MODE)");
             }
             let copy = self.new_list()?;
@@ -16579,11 +16585,15 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         return false;
     }
     if message == WM_SYSKEYDOWN && lparam & REPEAT == 0 {
+        let borderless = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let since = LAST_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed());
         // On the window's own thread and synchronous: the style and place
         // are changed and `WINDOWED` updated before it returns (only the
-        // menu's and the start's switches are posted, as `WM_APP_*`).
-        switch_borderless(HWND(hwnd));
-        report_key_switch(ON_ALT_ENTER.get());
+        // menu's switches are posted, as `WM_APP_*`).
+        if key_switches(lparam & SET_BORDERLESS != 0, borderless, since) {
+            switch_borderless(HWND(hwnd));
+            report_key_switch(ON_ALT_ENTER.get());
+        }
     }
     true
 }
@@ -16612,6 +16622,22 @@ struct Windowed {
 unsafe impl Send for Windowed {}
 
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
+
+/// A bit of a key message's flags no keyboard sets (25 to 28 are reserved): on a posted
+/// Alt+Enter it asks for a borderless window, not a toggle (the start's and the launcher's).
+const SET_BORDERLESS: isize = 1 << 25;
+
+/// How long after a switch another Alt+Enter is dropped.
+const SWITCH_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// When the window last switched ([`switch_borderless`]).
+static LAST_SWITCH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Whether an Alt+Enter switches the window: one asking for borderless (`set_only`) where it
+/// is not so yet; the player's, unless the window switched less than [`SWITCH_SETTLE`] ago.
+fn key_switches(set_only: bool, borderless: bool, since: Option<std::time::Duration>) -> bool {
+    if set_only { !borderless } else { since.is_none_or(|d| d >= SWITCH_SETTLE) }
+}
 
 /// What decides whether a borderless window stays a pixel short of its
 /// monitor ([`Borderless::stays_short`]).
@@ -16642,6 +16668,7 @@ impl Borderless {
 /// is one, puts back its frame, place and size. On the window's thread.
 fn switch_borderless(hwnd: HWND) {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    *LAST_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     // Not held while the window is moved: that sends it messages.
     let was = WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).take();
     // SAFETY: our caller's window, on its own thread; plain calls on it.
@@ -16780,6 +16807,9 @@ mod alt_enter_tests {
         assert_eq!(unregistered, 0);
     }
 }
+
+#[cfg(test)]
+mod window_mode_tests;
 
 #[cfg(test)]
 mod presenter_window_proc_tests;

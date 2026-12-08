@@ -35,6 +35,8 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod inflate; // LARP_INFLATE=fast: zlib streams by libdeflate
+mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
 mod stats;
 mod store;
 
@@ -1280,10 +1282,48 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    // (`LARP_DSTORAGE_SAME`) The destination holds it already: done; else
+    // noted once written.
+    let same = same::key(request, file_id(request));
+    if let Some(key) = &same
+        && same::holds(request, into, key)
+    {
+        return Ok(Served::Same);
+    }
+    let served = compressed(request, into, bc, size, tables)?;
+    if let Some(key) = same {
+        same::wrote(request, into, key);
+    }
+    Ok(served)
+}
+
+/// [`execute`] for a compressed request that runs: from the store, or
+/// decoded.
+fn compressed(
+    request: &Request,
+    into: Option<&Destination>,
+    bc: u8,
+    size: usize,
+    tables: Option<&'static Tables>,
+) -> Result<Served, HRESULT> {
+    let options = request.options;
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
     let wanted = store::wanted(request, file_id(request));
-    let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
+    // (`LARP_DSTORAGE_HIT_DIRECT`) Into a transient buffer, our own memory,
+    // the record is read straight in (a bad one is decoded over). A title
+    // address keeps the copy: the kernel's read does not fault into the
+    // guards (see the plain reads in `execute`).
+    let direct = store::direct() && !store::check() && matches!(into, Some(Destination::Buffer(_)));
+    if direct && let Some(wanted) = &wanted {
+        let read = stats::timed(Phase::Store, || {
+            into_destination(request, into, size, |out| wanted.get_into(out).ok_or(INVALID_DATA))
+        });
+        if read.is_ok() {
+            return Ok(Served::Stored);
+        }
+    }
+    let stored = wanted.as_ref().filter(|_| !direct).and_then(|w| stats::timed(Phase::Store, || w.get()));
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
         let bytes = stored.bytes();
         if store::check() {
@@ -1358,7 +1398,11 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),
+        None => {
+            let n = inflate(source, out).map_err(|hr| fail(request, hr, "zlib"))?;
+            crate::exitgame::patch_inflated(&mut out[..n]);
+            Ok(n)
+        }
     }
 }
 
@@ -1371,6 +1415,14 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
 }
 
 fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    if inflate::fast() {
+        return inflate::fast_into(source, out);
+    }
+    zlib_rs_into(source, out)
+}
+
+/// [`inflate_into`] by zlib-rs (the default).
+fn zlib_rs_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));

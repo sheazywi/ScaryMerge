@@ -57,6 +57,12 @@ pub enum Target {
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// The first-person camera's horizontal field of view at 16:9, in
+    /// degrees (`larp_hle::firstperson`): 0 the game's own, 70 to 120.
+    FirstPersonFov,
+    /// The pause menu's Exit Game (`larp_hle::exitgame`): read once at the
+    /// start, 0 off, 1 on.
+    ExitGame,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -64,6 +70,10 @@ pub enum Target {
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
     OutputSize { width_at: usize, height_at: usize },
+    /// One setting of the HDR tone mapping before the interface
+    /// (`larp_gpu::tonemap`, hdr-larp's): `field` its dword
+    /// (`larp_gpu::tonemap::Field`), the tone mapper's with -1 for off.
+    HdrTonemap { field: u8 },
 }
 
 impl Target {
@@ -86,6 +96,11 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::FirstPersonFov => Some("the game's"),
+            Target::ExitGame => Some("off"),
+            Target::HdrTonemap { field: 0 } => Some("off"),
+            Target::HdrTonemap { field: 1 } => Some("the display's peak"),
+            Target::HdrTonemap { .. } => Some("neutral (hdr-larp's Reference preset)"),
         }
     }
 
@@ -106,7 +121,10 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => false,
+            | Target::FirstPersonFov
+            | Target::ExitGame
+            | Target::Language
+            | Target::HdrTonemap { .. } => false,
         }
     }
 }
@@ -311,9 +329,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside larp.exe, or LARP_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside larp.exe, or LARP_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off). dlss-rr: DLSS Ray Reconstruction (denoises and upscales from the G-buffer's guides; Super Resolution stands in where they or the camera are missing).",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("dlss-rr", 4.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -459,6 +477,129 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "first_person_fov",
+        page: Page::Picture,
+        label: "First-person field of view",
+        about: "The first-person camera's horizontal field of view, in degrees at 16:9 (wider screens see more at the sides); aiming and sprinting zoom keep their share of it. game leaves the game's own. Game build 1.0.2.1 only (larpcity/larp #1871 by reqlay).",
+        target: Target::FirstPersonFov,
+        choices: &[
+            c("game", 0.0),
+            c("70", 70.0),
+            c("75", 75.0),
+            c("80", 80.0),
+            c("85", 85.0),
+            c("90", 90.0),
+            c("95", 95.0),
+            c("100", 100.0),
+            c("105", 105.0),
+            c("110", 110.0),
+            c("115", 115.0),
+            c("120", 120.0),
+        ],
+        when: When::Now,
+        env: Some("LARP_FIRST_PERSON_FOV"),
+    },
+    Setting {
+        key: "hdr_tonemap",
+        page: Page::Picture,
+        label: "HDR tone mapper",
+        about: "Tone mapping and grading of the game's HDR scene before its HUD (hdr-larp's, after RenoDX; built in). RenoDRT is the reference; game keeps the game's own curve with the grading below; off leaves the game's picture untouched. Only with HDR on (LARP_HDR=1), and only where a tone mapper was chosen at the start (its shaders are read then); the rows below change at once (larp-frontier).",
+        target: Target::HdrTonemap { field: 0 },
+        choices: &[c("off", -1.0), c("game", 0.0), c("renodrt", 1.0), c("aces", 2.0), c("dice", 3.0), c("reinhard", 4.0)],
+        when: When::Now,
+        env: Some("LARP_HDR_TONEMAP"),
+    },
+    Setting {
+        key: "hdr_peak_nits",
+        page: Page::Picture,
+        label: "HDR tone mapper peak",
+        about: "The brightest the tone mapper lets highlights go, in nits; display: what Windows reports for the monitor (or LARP_HDR_MAX_NITS). Run Windows HDR Calibration for it to be right.",
+        target: Target::HdrTonemap { field: 1 },
+        choices: &[c("display", 0.0), c("400", 400.0), c("600", 600.0), c("800", 800.0), c("1000", 1000.0), c("1500", 1500.0), c("2000", 2000.0), c("4000", 4000.0)],
+        when: When::Now,
+        env: Some("LARP_HDR_PEAK_NITS"),
+    },
+    Setting {
+        key: "hdr_game_nits",
+        page: Page::Picture,
+        label: "HDR scene paper white",
+        about: "How bright the scene's white is, in nits (203 the reference). The HUD's own is LARP_HDR_PAPER_WHITE.",
+        target: Target::HdrTonemap { field: 2 },
+        choices: &[c("150", 150.0), c("175", 175.0), c("203", 203.0), c("250", 250.0), c("300", 300.0)],
+        when: When::Now,
+        env: Some("LARP_HDR_GAME_NITS"),
+    },
+    Setting {
+        key: "hdr_black_floor",
+        page: Page::Picture,
+        label: "HDR black floor",
+        about: "Lowers raised blacks toward true black without crushing shadows (OLEDs: 0.05 to 0.2).",
+        target: Target::HdrTonemap { field: 11 },
+        choices: &[c("0", 0.0), c("0.05", 0.05), c("0.1", 0.1), c("0.15", 0.15), c("0.2", 0.2), c("0.3", 0.3)],
+        when: When::Now,
+        env: Some("LARP_HDR_FLARE"),
+    },
+    Setting {
+        key: "hdr_highlights",
+        page: Page::Picture,
+        label: "HDR highlights",
+        about: "Highlight gain (1 neutral).",
+        target: Target::HdrTonemap { field: 5 },
+        choices: &[c("0.5", 0.5), c("0.75", 0.75), c("0.9", 0.9), c("1", 1.0), c("1.1", 1.1), c("1.25", 1.25), c("1.5", 1.5)],
+        when: When::Now,
+        env: Some("LARP_HDR_HIGHLIGHTS"),
+    },
+    Setting {
+        key: "hdr_shadows",
+        page: Page::Picture,
+        label: "HDR shadows",
+        about: "Shadow lift or depth (1 neutral).",
+        target: Target::HdrTonemap { field: 6 },
+        choices: &[c("0.5", 0.5), c("0.75", 0.75), c("0.9", 0.9), c("1", 1.0), c("1.1", 1.1), c("1.25", 1.25), c("1.5", 1.5)],
+        when: When::Now,
+        env: Some("LARP_HDR_SHADOWS"),
+    },
+    Setting {
+        key: "hdr_contrast",
+        page: Page::Picture,
+        label: "HDR contrast",
+        about: "Contrast around mid grey (1 neutral).",
+        target: Target::HdrTonemap { field: 7 },
+        choices: &[c("0.75", 0.75), c("0.9", 0.9), c("1", 1.0), c("1.1", 1.1), c("1.25", 1.25)],
+        when: When::Now,
+        env: Some("LARP_HDR_CONTRAST"),
+    },
+    Setting {
+        key: "hdr_saturation",
+        page: Page::Picture,
+        label: "HDR saturation",
+        about: "Global saturation (1 neutral).",
+        target: Target::HdrTonemap { field: 8 },
+        choices: &[c("0.75", 0.75), c("0.9", 0.9), c("1", 1.0), c("1.1", 1.1), c("1.25", 1.25)],
+        when: When::Now,
+        env: Some("LARP_HDR_SATURATION"),
+    },
+    Setting {
+        key: "hdr_vignette",
+        page: Page::Picture,
+        label: "HDR vignette",
+        about: "The game's vignette in the tone mapped picture: 0 removed (hdr-larp's reference), 1 as the game draws it.",
+        target: Target::HdrTonemap { field: 14 },
+        choices: &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0)],
+        when: When::Now,
+        env: Some("LARP_HDR_VIGNETTE"),
+    },
+    Setting {
+        key: "exit_game",
+        page: Page::Picture,
+        label: "Exit Game in the pause menu",
+        about: "Pause, Game shows the game's own Exit item (hidden on consoles); after its Quit Game warning the game closes to the desktop as the window's close button closes it, instead of loading the last save. Game build 1.0.2.1 only (larpcity/larp #613 by muhammed-aksoy).",
+        target: Target::ExitGame,
+        choices: SWITCH,
+        when: When::Start("the pause menu's hook is placed once, at the start"),
+        env: Some("LARP_EXIT_GAME"),
     },
     Setting {
         key: "scaling_mode",

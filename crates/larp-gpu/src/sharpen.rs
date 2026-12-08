@@ -612,7 +612,7 @@ pub fn status() -> String {
         return larp_core::i18n::format("status.sharpen_failed", &[&name, why]);
     }
     match crate::dlss::upscaler() {
-        crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
+        crate::dlss::DLSS | crate::dlss::DLSS_RR if LAST_DLSS.load(Relaxed) != 0 => {
             let mode = if HDR.load(Relaxed) {
                 larp_core::i18n::text("status.sharpen_mode_hdr")
             } else {
@@ -620,7 +620,7 @@ pub fn status() -> String {
             };
             larp_core::i18n::format("status.sharpen_on_dlss_mode", &[&name, &mode])
         }
-        crate::dlss::DLSS => larp_core::i18n::format("status.sharpen_on_dlss", &[&name]),
+        crate::dlss::DLSS | crate::dlss::DLSS_RR => larp_core::i18n::format("status.sharpen_on_dlss", &[&name]),
         crate::dlss::FSR => larp_core::i18n::text("status.sharpen_fsr").to_owned(),
         crate::dlss::DITTO => larp_core::i18n::text("status.sharpen_ditto").to_owned(),
         _ => larp_core::i18n::text("status.sharpen_title_unsupported").to_owned(),

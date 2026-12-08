@@ -15,6 +15,50 @@ Policy chosen by the owner: **larp-main wins wherever both builds implement the 
 DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
 to; both upstream push URLs are disabled.
 
+## Restored DILIH features (2026-12-07, evening)
+
+Asked for by the owner. From DILIH `next/1.2.4` (`92714ee5`), wired into larpcity's code.
+
+| Feature | How it is turned on | Out of the box |
+|---|---|---|
+| Culling guard: a culling pipeline is waited for, never skipped | always | on |
+| Second driver cache trim at start | always | on |
+| Refused-pipeline safety net (conservative retry, indirect guard) | always; `LARP_REFUSE_PIPELINES` to test | on |
+| Alt+Enter flicker fix | always (the launcher posts the new bit too) | on |
+| Exit Game | `exit_game` (F10) or `LARP_EXIT_GAME=1` | off |
+| First-person field of view and key | F10 Controls > Camera; `LARP_FIRST_PERSON_KEY` | the game's view |
+| DirectStorage: cache hits read straight in | `LARP_DSTORAGE_HIT_DIRECT=0` turns it off | on |
+| DirectStorage: same data not read twice | `LARP_DSTORAGE_SAME=1` | off |
+| Faster inflate | `LARP_INFLATE=fast` | off |
+| Heap feed in lanes | `LARP_HEAPFEED_SHARDS=2..16` | off |
+| DILIH shader warm-up (compute and previously drawn) | `LARP_WARM=all` warms everything, as larpcity does | **on: default changed** |
+| DLSS Ray Reconstruction | upscaler `dlss-rr` (4); `LARP_DLSS_RR_PRESET`; needs `nvngx_dlssd.dll` | not selected |
+| HDR tone mapping | `LARP_HDR=1` **and** a tone mapper (`hdr_tonemap` / `LARP_HDR_TONEMAP`) chosen before the start | off |
+
+- The culling guard matters only with `LARP_SKIP_PIPELINES`, `LARP_PIPELINE_WAIT_MS` or another
+  title build: on this build the layer already waits for every pipeline.
+- Unavailable Ray Reconstruction falls back to DLSS, then FSR.
+
+**HDR tone mapping shaders** are 13 files in `M:\GTA6\ScaryMerge\larp-shaders\replace-hdr`
+(untracked, like the others): the 12 final composites (`postfx.rs` lists their hashes) and the PQ
+output `6c948c6e56430fb7`, from sov87/hdr-larp `src/hdr_shaders`. The only edit is that the view
+heap literals are the macros of `view_heap_layout.hlsli`. sov87's HUD shader is not used.
+Differences from DILIH:
+
+- 20 layer constants, not 16 (sov87's current shaders); the four new ones stay 0.
+- The heap view slot follows the heap's real size.
+- `run.rs` reads `hdr_tonemap` from `settings.ini` before the shaders are read. DILIH reads the
+  shaders first, so a choice made in the menu never took effect there.
+- The 12 composite pipelines built on the owner's card with the HDR shaders. The PQ output
+  pipeline was not built (it is not in the owner's pipeline list), and the picture has not been
+  seen on an HDR display.
+- `hdr_vignette` is 0 by default (hdr-larp's reference): tone mapping removes the vignette.
+
+Tests: 1272 passed, 1 failed on the final run:
+`cpusample::tests::busy_threads_are_found_while_others_allocate`, a timing test that passed three
+times when run alone (the game was running during the full run). Nothing restored here has been
+run in the game. The new translations are machine-written and unreviewed.
+
 ## Second re-merge (2026-12-07, afternoon)
 
 Taken in, in this order:
@@ -31,14 +75,14 @@ The weather fix's menu row and its strings are gone with DILIH's old version of 
 
 Already covered by larpcity's own code, so DILIH's version was left out: the 12 GB texture cap,
 the ray-tracing read lock and positions pass, narrow RT barriers, key taps, dark title bar,
-zip-logs, the memory-speed warning, no cursor with a pad, Alt+Enter.
+zip-logs, the memory-speed warning, no cursor with a pad, Alt+Enter. (Alt+Enter was not in fact
+covered: DILIH's flicker fix was missing until it was restored, above.)
 
 **Not ported** (new in DILIH, would need wiring into larpcity's menu, input or window code):
-any resolution, safe-settings guard, monitor choice, frame cap and pacing, HDR tone mapping,
-video memory limit, first-person field of view, Exit Game, owned add-ons, the new keyboard and
-mouse keymap, two stuck-mouse fixes (larpcity pull requests #1889, #1890), button prompts that
-follow the last input, `LARP_DLSS_REUSE`, `LARP_HEAPFEED_SHARDS`, `LARP_INFLATE=fast`, the MFG
-unlock (larpcity has its own), CPU usage on the performance panel, the DILIH icon.
+any resolution, safe-settings guard, monitor choice, frame cap and pacing, video memory limit,
+owned add-ons, the new keyboard and mouse keymap, two stuck-mouse fixes (larpcity pull requests
+#1889, #1890), button prompts that follow the last input, `LARP_DLSS_REUSE`, the MFG unlock
+(larpcity has its own), CPU usage on the performance panel, the DILIH icon.
 
 For the next DILIH merge the base **stays** the local tag `dilih-124-merged` (`9ec0a3ae`): only
 four commits of `9ec0a3ae..92714ee5` were picked, so the rest must show up again.
@@ -55,7 +99,8 @@ Also changed:
   still based on `cb1384bd`, the build before this re-merge.
 - Tests: 1244 passed, 0 failed on the final run. `larp-loader`'s `console_insn` tests
   (`a_zero_loop_becomes_plain_stores`, `a_wait_faults_once`) fail now and then.
-- This build has **not been run in the game** yet.
+- Not run in the game when this was written; the owner has since been running it (from 16:12 on
+  2026-12-07), with no result reported.
 
 ## Overlaps where larp-main was kept (DILIH version dropped)
 
@@ -74,7 +119,8 @@ Also changed:
 
 - `launcher/`, `docs/launchers/*.bat`, `docs/controls.example.ini`, `.github/CODEOWNERS`.
 - `xtask` asset policy and its tests (see "Asset policy" below).
-- `by_hash` tables (`NO_VIGNETTE`, `OPT_PASSES`), `larp-shader` levers and post-fx.
+- `by_hash` tables (`NO_VIGNETTE`, `OPT_PASSES`), `larp-shader` levers and its post-fx word patches. (The picture pass
+  `larp-gpu/src/postfx.rs`, `LARP_LUMASHARPEN` and `LARP_VIBRANCE`, compiles but nothing calls it.)
 - `posfetch` and the `shader_replace` `VARIANTS` table.
 - AVX2 BCPack decoder, `cpus` thread pools, CAS, audio gain (`LARP_AUDIO_GAIN`, ported into
   upstream's `audio.rs`).

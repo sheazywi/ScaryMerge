@@ -46,6 +46,15 @@ pub(crate) fn check() -> bool {
         && *CHECK.get_or_init(|| std::env::var_os("LARP_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
 }
 
+/// `LARP_DSTORAGE_HIT_DIRECT` (on unless `0`; from DropItLikeItsHot's
+/// `DILIH_DSTORAGE_HIT_DIRECT`, 0d6870a78): a hit whose destination is a
+/// transient buffer of ours is read straight into it, its CRC checked on
+/// the bytes there, instead of into a buffer and copied.
+pub(crate) fn direct() -> bool {
+    static DIRECT: OnceLock<bool> = OnceLock::new();
+    *DIRECT.get_or_init(|| std::env::var_os("LARP_DSTORAGE_HIT_DIRECT").is_none_or(|v| v != "0"))
+}
+
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
 /// The layout of the two files.
 const FORMAT: u32 = 1;
@@ -509,7 +518,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 /// What decides a request's decoded bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Key([u8; KEY]);
+pub(super) struct Key([u8; KEY]);
 
 impl Hash for Key {
     #[inline]
@@ -521,7 +530,12 @@ impl Hash for Key {
 }
 
 impl Key {
-    fn of(file: &FileId, request: &Request) -> Key {
+    #[cfg(test)]
+    pub(super) fn for_test(bytes: [u8; KEY]) -> Key {
+        Key(bytes)
+    }
+
+    pub(super) fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
         let intermediate = if decoding & ZLIB != 0 { request.intermediate_size } else { 0 };
@@ -660,6 +674,64 @@ impl Wanted<'_> {
         }
         let store = STORE.get()?;
         self.get_from(store)
+    }
+
+    /// As [`Wanted::get`], the stored bytes read straight into `out`: how many
+    /// there are, or `None` (no entry, one longer than `out`, or one that does
+    /// not check; `out` may then be partly written).
+    pub(crate) fn get_into(&self, out: &mut [u8]) -> Option<usize> {
+        if STATE.load(Acquire) != READY {
+            UNREADY.fetch_add(1, Relaxed);
+            return None;
+        }
+        self.get_into_from(STORE.get()?, out)
+    }
+
+    fn get_into_from(&self, store: &Store, out: &mut [u8]) -> Option<usize> {
+        let Some(loc) = store.index.read().unwrap_or_else(|e| e.into_inner()).get(&self.key).copied() else {
+            MISSES.fetch_add(1, Relaxed);
+            return None;
+        };
+        let len = loc.len as usize;
+        let out = out.get_mut(..len)?;
+        let head_len = RECORD_HEAD + loc.path_len as usize;
+        let read = READER.with(|cell| {
+            let mut reader = cell.borrow_mut();
+            let mut head = std::mem::take(&mut reader.scratch);
+            let ok = reader.file_for(&store.data).map(|file| {
+                if head.len() < head_len {
+                    head.resize(head_len, 0);
+                }
+                read_all_at(file, &mut head[..head_len], loc.offset).is_ok()
+                    && head[..4] == RECORD_MAGIC.to_le_bytes()
+                    && head[4..8] == loc.path_len.to_le_bytes()
+                    && head[8..RECORD_HEAD] == self.key.0
+                    && head[RECORD_HEAD..head_len] == *self.file.path.as_bytes()
+                    && read_all_at(file, out, loc.offset + head_len as u64).is_ok()
+                    && zlib_rs::crc32::crc32(0, out) == loc.crc
+            });
+            reader.return_scratch(head);
+            ok
+        });
+        match read {
+            Some(true) => {
+                HITS.fetch_add(1, Relaxed);
+                HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
+                Some(len)
+            }
+            None => {
+                UNREADY.fetch_add(1, Relaxed);
+                None
+            }
+            Some(false) => {
+                BAD.fetch_add(1, Relaxed);
+                let mut index = store.index.write().unwrap_or_else(|e| e.into_inner());
+                if index.get(&self.key) == Some(&loc) {
+                    index.remove(&self.key);
+                }
+                None
+            }
+        }
     }
 
     fn get_from(&self, store: &Store) -> Option<Stored> {
@@ -950,6 +1022,14 @@ mod tests {
         assert_eq!(reloaded_files.data_end, expected_data_end);
         assert_eq!(w_small.get_from(&reloaded).expect("reloaded small").bytes(), small.as_slice());
         assert_eq!(w_large.get_from(&reloaded).expect("reloaded large").bytes(), large.as_slice());
+
+        // Straight into a destination (`LARP_DSTORAGE_HIT_DIRECT`).
+        let mut out = vec![0; large.len() + 16];
+        assert_eq!(w_large.get_into_from(&reloaded, &mut out), Some(large.len()));
+        assert_eq!(&out[..large.len()], large.as_slice());
+        assert_eq!(w_large.get_into_from(&reloaded, &mut out[..16]), None, "longer than the destination");
+        assert_eq!(w_small.get_into_from(&reloaded, &mut out), Some(small.len()));
+        assert_eq!(&out[..small.len()], small.as_slice());
     }
 
     #[test]

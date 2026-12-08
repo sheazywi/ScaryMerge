@@ -34,3 +34,8 @@ d3d12ma\, nis\ - compiled into bin\larp.exe
 sdl\ - bin\SDL3.dll
   Simple DirectMedia Layer 3.4.22 (zlib licence), from the official release SDL3-3.4.22-win32-x64.zip:
   https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22 (LICENSE.txt from that archive).
+
+libdeflate\ - compiled into bin\larp.exe (DirectStorage's zlib streams with LARP_INFLATE=fast)
+  libdeflate 1.27 by Eric Biggers (MIT, libdeflate-COPYING.txt), as the crate libdeflate-sys 1.27.0 carries it,
+  with the bindings libdeflate-sys and libdeflater 1.27.0 (Apache-2.0, libdeflater-LICENSE.txt; both crates
+  publish the same file): the licence files as published on crates.io.

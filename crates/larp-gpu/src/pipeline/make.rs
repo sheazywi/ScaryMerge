@@ -350,9 +350,8 @@ pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, grap
 }
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
-/// container holds it (diagnostics).
-#[cfg(feature = "diagnostics")]
-fn entry_name(container: &[u8]) -> Option<&str> {
+/// container holds it.
+pub(super) fn entry_name(container: &[u8]) -> Option<&str> {
     const END: &[u8] = b"_Wrapped";
     let end = container.windows(END.len()).position(|w| w == END)? + END.len();
     let start = container[..end]
@@ -383,6 +382,12 @@ pub(crate) fn note_dropped(p: &Pending) {
         shaders = %p.named(),
         "pipeline: a draw or dispatch dropped while it is being made (the first with this pipeline)"
     );
+}
+
+/// Whether no host pipeline will be made for `p` though one was meant to be (not one the
+/// layer leaves out on purpose, [`left_out`]).
+pub(super) fn refused(p: &Pending) -> bool {
+    matches!(p.made.get(), Some(None)) && left_out(&p.shaders).is_none()
 }
 
 /// Why a pipeline has no host pipeline (diagnostics): its shaders that do
@@ -642,11 +647,14 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
+        // (`LARP_CULL_FIRST`) The culling chain waits however long: no budget drops it, the
+        // title's watchdog fed or not.
+        let cull = crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull);
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
             p.dropped_once.load(Ordering::Relaxed),
-            pipeline_wait_budget(),
+            if cull { None } else { pipeline_wait_budget() },
             quad_variant_waits(),
         ) {
             BudgetedWait::SkipQuadVariant => {
@@ -665,7 +673,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 }
             }
             BudgetedWait::DefaultPath => {
-                if waits_for_all() {
+                if waits_for_all() || cull {
                     wait_for(p, frame);
                 } else {
                     wait(p, frame);
@@ -1295,9 +1303,60 @@ fn queue(p: &Arc<Pending>) {
     if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), p.world.load(Ordering::Relaxed)) {
         return;
     }
+    // Only what earlier runs drew with ([`warm`]): the rest are made at their first draw.
+    if !p.world.load(Ordering::Relaxed) && left_to_first_draw(p, used_keys()) {
+        return;
+    }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
         start(p, QUEUED);
     }
+}
+
+/// What the start makes before the title's world (`LARP_WARM`), as DILIH does: unset, every
+/// compute pipeline and the graphics pipelines a draw of an earlier run used
+/// (`drawn-pipelines.txt`); the others are made at their first draw, and listed as drawn from
+/// then on (a first run, with no list, holds for the compute pipelines only). `all`: every
+/// listed one. `0`: none of the listed ones (the title's creations are still queued).
+///
+/// With every listed one, a start after a translator change held the menu for some 40,000 new
+/// compiles (about an hour); runs draw with a few thousand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Warm {
+    Used,
+    All,
+    Off,
+}
+
+fn parse_warm(value: Option<&str>) -> Warm {
+    match value.unwrap_or_default().trim() {
+        "0" | "off" => Warm::Off,
+        "all" => Warm::All,
+        _ => Warm::Used,
+    }
+}
+
+fn warm() -> Warm {
+    static WARM: OnceLock<Warm> = OnceLock::new();
+    *WARM.get_or_init(|| {
+        // A preload run is there to make every listed one (`LARP_PRELOAD`).
+        if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
+            return Warm::All;
+        }
+        parse_warm(std::env::var("LARP_WARM").ok().as_deref())
+    })
+}
+
+/// The graphics pipelines made ahead of their draws: those drawn before; `None` for every one
+/// (`all`, `0`, or without a pipeline cache, where nothing is known of earlier runs).
+fn used_keys() -> Option<&'static std::collections::HashSet<String>> {
+    static USED: OnceLock<Option<std::collections::HashSet<String>>> = OnceLock::new();
+    USED.get_or_init(|| (warm() == Warm::Used && super::blobs::dir().is_some()).then(super::created::drawn)).as_ref()
+}
+
+/// Whether `p` is not made ahead: a graphics pipeline (not a quad mask variant) missing from
+/// `used`.
+fn left_to_first_draw(p: &Pending, used: Option<&std::collections::HashSet<String>>) -> bool {
+    !p.computes() && p.base.is_none() && used.is_some_and(|keys| !keys.contains(p.key()))
 }
 
 /// Whether [`queue`] leaves a pipeline to its first draw: one warmed from
@@ -1482,6 +1541,11 @@ fn listed() {
         // Before any listed pipeline is queued: those it names are then
         // passed over undescribed (`Pending::make`).
         super::manifest::load();
+        if warm() == Warm::Off {
+            tracing::info!("pipelines: none of the listed ones made at the start (LARP_WARM=0)");
+            LISTED_QUEUED.store(true, Ordering::Relaxed);
+            return;
+        }
         let with_variant = super::created::quads();
         let [mut queued, mut variants] = [0u64; 2];
         // What is read here is also what the first save of the list needs
@@ -1490,6 +1554,9 @@ fn listed() {
         let read = super::blobs::dir().map(|dir| super::created::read_listed(dir, |pending| {
             let p = shared(pending);
             queue(&p);
+            if left_to_first_draw(&p, used_keys()) {
+                return p;
+            }
             queued += 1;
             // `LARP_QUAD_PREWARM=1`: also every pipeline that can take the
             // quad sample mask (the title's dithered fade-in), not only those
@@ -1525,7 +1592,7 @@ fn listed() {
             None => 0,
         };
         tracing::info!(
-            listed = queued + without_shader,
+            warm = ?warm(),
             queued,
             quad_mask_variants = variants,
             without_a_stored_shader = without_shader,
@@ -2707,8 +2774,24 @@ mod tests {
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
+            cull: false,
         });
         Arc::new(Pending::new(vec![shader], None))
+    }
+
+    #[test]
+    fn only_graphics_pipelines_never_drawn_wait_for_their_first_draw() {
+        assert_eq!(parse_warm(None), Warm::Used);
+        assert_eq!(parse_warm(Some("all")), Warm::All);
+        assert_eq!(parse_warm(Some(" 0 ")), Warm::Off);
+        let compute = pending("compute", "c");
+        let graphics = pending("pixel", "g");
+        let none = std::collections::HashSet::new();
+        let drawn: std::collections::HashSet<String> = [graphics.key().to_owned()].into();
+        assert!(!left_to_first_draw(&compute, Some(&none)), "compute pipelines are always made ahead");
+        assert!(left_to_first_draw(&graphics, Some(&none)));
+        assert!(!left_to_first_draw(&graphics, Some(&drawn)));
+        assert!(!left_to_first_draw(&graphics, None), "every one asked for");
     }
 
     fn drained(queue: &mut Queue) -> Vec<String> {

@@ -330,3 +330,14 @@ Quality-of-life ports for 1.2.4 (branch `feat/qol-124`), each GPL-3.0-or-later l
 - larpcity/larp #1010 by Geckomacabre (head c7b36fd18): photo mode's photos saved (`crates/larp-hle/src/modules/display.rs`
   `take_screenshot`, `crates/larp-gpu/src/capture.rs` `photo`). Adapted: the folder lookup lives in `capture.rs`; a
   photo reads the read-back buffer only to the last row's texels, as saved frames do here.
+
+Restored from DropItLikeItsHot `next/1.2.4` after the merge (2026-12-07), each GPL-3.0-or-later like larp:
+- larpcity/larp #1871 by reqlay (head 35c5dee85): first-person field of view (`crates/larp-hle/src/firstperson.rs`,
+  `crates/larp-game/src/hooks.rs`).
+- larpcity/larp #613 by muhammed-aksoy (head 2f72d3bad): Exit Game (`crates/larp-hle/src/exitgame.rs`), off by default.
+- libdeflate (Eric Biggers, MIT) through the crates libdeflate-sys and libdeflater 1.27.0 (Apache-2.0), compiled
+  into larp.exe for `LARP_INFLATE=fast`. Licence texts: `package/licenses/libdeflate`, `SOURCES.txt`.
+- cuddlyblanket/larp-frontier a2dc2ee10 and 4b46e2e40, in part: the HDR tone mapping before the HUD
+  (`crates/larp-gpu/src/tonemap.rs`; the layer's constants in `shader_replace.rs`, `pipeline/host.rs`, `draw.rs`),
+  after sov87/hdr-larp (GPL-3.0-or-later) and RenoDX by clshortfuse (MIT: RenoDRT and the grading's conventions).
+  The shaders are sov87/hdr-larp's, kept locally and not in this repository.
