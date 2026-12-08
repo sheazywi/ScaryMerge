@@ -122,6 +122,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// The 1x1 mid-grey stand-in for plain 2D shader views waiting for an
+    /// upload or unmade ([`Host::neutral_texture`]), in `NEUTRAL_SHADER_READ`.
+    neutral: OnceLock<ID3D12Resource>,
+    neutral_init: Mutex<()>,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -3140,6 +3144,13 @@ fn create() -> windows::core::Result<Host> {
                     .map(|identity| WindowsIdentity { sdk, ..identity }),
             );
         }
+        let neutral = OnceLock::new();
+        match make_neutral_texture(&device, &queue) {
+            Ok(texture) => {
+                let _ = neutral.set(texture);
+            }
+            Err(e) => tracing::warn!(error = %e, "grey stand-in texture not made; null views until a retry"),
+        }
         tracing::info!("host device: D3D12 device made");
         Ok(Host {
             device,
@@ -3164,6 +3175,8 @@ fn create() -> windows::core::Result<Host> {
             presenter: Mutex::new(None),
             pix_queue_events: [Mutex::default(), Mutex::default()],
             adapter,
+            neutral,
+            neutral_init: Mutex::new(()),
         })
     }
 }
@@ -14420,6 +14433,28 @@ impl Host {
         }
     }
 
+    /// The 1x1 mid-grey stand-in texture for plain 2D shader views that are
+    /// unmade or waiting for an upload; made at startup, else retried here.
+    pub(crate) fn neutral_texture(&self) -> Option<&ID3D12Resource> {
+        if let Some(texture) = self.neutral.get() {
+            return Some(texture);
+        }
+        let _guard = self.neutral_init.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(texture) = self.neutral.get() {
+            return Some(texture);
+        }
+        match make_neutral_texture(&self.device, &self.queues[crate::queues::GRAPHICS]) {
+            Ok(texture) => {
+                let _ = self.neutral.set(texture);
+                self.neutral.get()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "grey stand-in texture: retry failed");
+                None
+            }
+        }
+    }
+
     /// A buffer in the upload heap, mapped for writing, counted in `pool`
     /// (`crate::hostmem`).
     #[track_caller]
@@ -17096,6 +17131,11 @@ mod cardwait;
 pub(crate) mod scatter;
 /// `LARP_SEND_AS_PREPARED` (cnf-extras, by way of CNF's larp source of 2026-12-07).
 pub(crate) mod sendprep;
+/// The grey stand-in for 2D texture views not made yet (larpcity #1818).
+mod neutral;
+pub(crate) use neutral::make_neutral_texture;
+#[cfg(test)]
+pub(crate) use neutral::NEUTRAL_SHADER_READ;
 
 #[cfg(test)]
 mod keep_tests {
