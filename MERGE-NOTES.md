@@ -15,6 +15,41 @@ Policy chosen by the owner: **larp-main wins wherever both builds implement the 
 DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
 to; both upstream push URLs are disabled.
 
+## Third re-merge (2026-12-08)
+
+| Upstream | Up to |
+|---|---|
+| `larpcity/larp` main, merged | `9b3d8db9` (v1.2.5, v1.2.6-rc.1 and 15 commits after it) |
+| DILIH `release/1.2.4.2-source`, picked | from `92714ee5..4fa2efdc`, listed below |
+
+larpcity reverted `LARP_HOST_FLOAT` (#484, #3059) for v1.2.5; the revert is followed.
+
+**Picked from DILIH**
+
+| Commit | What |
+|---|---|
+| `21955d0f` | DirectStorage wakes all workers by default again (`LARP_DSTORAGE_WAKE=one` opts in); DILIH saw a start stuck at loading with one |
+| `7a9b6da6`, `0d6d673f` | NVIDIA black or flickering objects (larpcity #2811, not in larpcity's main). Changes shader translation; `LARP_NV_USER_ZERO=0` turns it off |
+| `6dc5be08` | XStore: the missing offline store result calls |
+| `e66cdba2` | Video memory growth: fewer empty heaps kept when the card is full, memory watch lines. The kept-texture cap stays larpcity's, which already applies to every card |
+| `3524a965` | Grey stand-in instead of zeros for textures still waiting (bright green surfaces) |
+| `9aef7ab7` | Black phone photos |
+
+**Skipped:** the keyboard and mouse series, the DualSense and DualShock 4 series, the launcher
+changes (sidebar, carry-over, MFG button, card picker, Screen gradient hold `589495e2`), the offline
+shader preparing window, FSR frame generation on every NVIDIA card (`b5460521`), the Skodar frame
+count (`2fc77d85`), `c1849fdc` (DILIH's narrow barriers were never taken), the picture A/B switches
+(`94cc9145`) and water clear on by default (`5d6c2dbd`), the version and documentation commits.
+For the next DILIH merge, only commits after `4fa2efdc` are new.
+
+**Changed here:** the F9 / FPS panel in the top left corner starts 8% of the screen height lower
+(`overlay/panels.rs`, `TOP_LEFT_DROP`), clear of the title's health, stamina and focus. The other
+corners are as before. Four more `host.rs` test modules are files under `host/`, to stay under the
+policy's size limit.
+
+Tests: 1354 passed, 1 failed: `cpusample`'s `busy_threads_are_found_while_others_allocate`, which
+passes when run alone. Not run in the game when this was written.
+
 ## Restored DILIH features (2026-12-07, evening)
 
 Asked for by the owner. From DILIH `next/1.2.4` (`92714ee5`), wired into larpcity's code.

@@ -348,3 +348,9 @@ Restored from DropItLikeItsHot `next/1.2.4` after the merge (2026-12-07), each G
   (`crates/larp-gpu/src/tonemap.rs`; the layer's constants in `shader_replace.rs`, `pipeline/host.rs`, `draw.rs`),
   after sov87/hdr-larp (GPL-3.0-or-later) and RenoDX by clshortfuse (MIT: RenoDRT and the grading's conventions).
   The shaders are sov87/hdr-larp's, kept locally and not in this repository.
+
+Picked from DropItLikeItsHot `release/1.2.4.2-source` (2026-12-08), each GPL-3.0-or-later like larp:
+- larpcity/larp #2811 by cafeoh, tests by PoPoGH: user data read at a row the NVIDIA driver cannot know.
+- larpcity/larp #1818 by setsumi-vrc (from victory-7900xtx 0c155d3): the grey stand-in for waiting textures.
+- larpcity/larp #2259 by laranjeirajulianoo: the barrier before a title's texture read-back (black photos).
+- Skodar's larp-dilih 1.2.2: the offline store's missing result calls.

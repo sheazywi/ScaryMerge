@@ -148,10 +148,30 @@ pub fn set(key: &str, value: &str) -> bool {
 
 /// Where a box `(w, h)` goes in an output `(width, height)`: in the corner,
 /// `margin` from its edges (at the edge where it does not fit).
-pub(crate) fn place((w, h): (u32, u32), (width, height): (u32, u32), margin: u32) -> (u32, u32) {
-    let (right, bottom) = sides();
+pub(crate) fn place(size: (u32, u32), output: (u32, u32), margin: u32) -> (u32, u32) {
+    place_at(sides(), size, output, margin)
+}
+
+/// How far below the margin the top left corner's box starts, in percent of the
+/// output's height: the title draws health, stamina and focus up there.
+const TOP_LEFT_DROP: u32 = 8;
+
+fn place_at((right, bottom): (bool, bool), (w, h): (u32, u32), (width, height): (u32, u32), margin: u32) -> (u32, u32) {
     let (room_x, room_y) = (width.saturating_sub(w), height.saturating_sub(h));
     let x = if right { room_x.saturating_sub(margin) } else { margin.min(room_x) };
-    let y = if bottom { room_y.saturating_sub(margin) } else { margin.min(room_y) };
+    let drop = if right { 0 } else { height * TOP_LEFT_DROP / 100 };
+    let y = if bottom { room_y.saturating_sub(margin) } else { (margin + drop).min(room_y) };
     (x, y)
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_top_left_corner_starts_lower() {
+    let (size, output) = ((200, 100), (1920, 1080));
+    assert_eq!(place_at((false, false), size, output, 16), (16, 16 + 86));
+    assert_eq!(place_at((true, false), size, output, 16), (1704, 16));
+    assert_eq!(place_at((false, true), size, output, 16), (16, 964));
+    assert_eq!(place_at((true, true), size, output, 16), (1704, 964));
+    // No room for the drop: still inside the output.
+    assert_eq!(place_at((false, false), (200, 1060), output, 16), (16, 20));
 }
