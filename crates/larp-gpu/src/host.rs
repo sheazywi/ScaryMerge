@@ -870,63 +870,7 @@ fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec
 }
 
 #[cfg(test)]
-mod oversized_generation_tests {
-    use super::{downscaled, oversized_generation_warning};
-
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
-    }
-
-    #[test]
-    fn an_output_larger_than_its_window_names_the_downscale() {
-        // #2445: 4K frames in a 1440p window (a 1440p monitor's whole
-        // screen, or a 1440p window on a 4K monitor): two thirds each way,
-        // 56% more pixels made than shown.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (2560, 1440)).unwrap();
-        assert!(close(kw, 2.0 / 3.0) && close(kh, 2.0 / 3.0) && close(surplus, 5.0 / 9.0));
-        let said = oversized_generation_warning((3840, 2160), (2560, 1440)).unwrap();
-        assert!(
-            said.starts_with(
-                "frame generation is making 3840x2160 frames shown in a 2560x1440 window, which scales them down (to 67% of their width and 67% of their height): 56% of each generated frame's pixels"
-            ),
-            "{said}"
-        );
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
-        // 4K in a 1080p window: three quarters.
-        assert!(close(
-            downscaled((3840, 2160), (1920, 1080)).unwrap().2,
-            0.75
-        ));
-    }
-
-    #[test]
-    fn a_stretched_window_scales_down_only_one_axis() {
-        // 4K stretched across a 5120x1440 ultrawide client: scaled up across
-        // (all its columns' samples shown), two thirds down.
-        let (kw, kh, surplus) = downscaled((3840, 2160), (5120, 1440)).unwrap();
-        assert!(close(kw, 1.0) && close(kh, 2.0 / 3.0) && close(surplus, 1.0 / 3.0));
-        let said = oversized_generation_warning((3840, 2160), (5120, 1440)).unwrap();
-        assert!(
-            said.contains("(to 100% of their width and 67% of their height): 33%"),
-            "{said}"
-        );
-        // A 5120x1440 output in a 3440x1440 window: across only.
-        let (kw, kh, _) = downscaled((5120, 1440), (3440, 1440)).unwrap();
-        assert!(close(kw, 3440.0 / 5120.0) && close(kh, 1.0));
-    }
-
-    #[test]
-    fn an_output_that_fits_its_window_or_an_unknown_size_says_nothing() {
-        assert_eq!(downscaled((2560, 1440), (2560, 1440)), None);
-        // A 1440p output in a 4K window is scaled up: nothing to say.
-        assert_eq!(downscaled((2560, 1440), (3840, 2160)), None);
-        assert_eq!(downscaled((3840, 2160), (0, 0)), None);
-        assert_eq!(
-            oversized_generation_warning((1920, 1080), (2560, 1440)),
-            None
-        );
-    }
-}
+mod oversized_generation_tests;
 
 #[cfg(test)]
 mod copy_runs_tests;
@@ -6971,75 +6915,7 @@ pub(crate) fn late_signal(fence: crate::object::This, value: u64) -> bool {
 }
 
 #[cfg(test)]
-mod late_signal_tests {
-    use super::{Late, Line, settle_late_signal};
-    use crate::object::{self, S_OK, This};
-
-    #[test]
-    fn late_signal_retains_fence_until_settled_or_dropped() {
-        let make_fence = |initial: u64| -> This {
-            let mut out: This = std::ptr::null();
-            assert_eq!(
-                crate::fence::create(
-                    std::ptr::null(),
-                    initial,
-                    0,
-                    &crate::fence::FENCE_IIDS[0],
-                    &mut out,
-                ),
-                S_OK
-            );
-            out
-        };
-        let release_com = |obj: This| -> u32 {
-            let rel: extern "system" fn(This) -> u32 =
-                unsafe { std::mem::transmute(*(*obj).table().add(2)) };
-            rel(obj)
-        };
-        let refs = |obj: This| -> u32 {
-            object::add_ref(obj);
-            release_com(obj)
-        };
-
-        let mut line = Line::new();
-        let f1 = make_fence(0);
-        let f2 = make_fence(0);
-        let f3 = make_fence(0);
-
-        // Idle line does not enqueue or retain.
-        assert!(!line.push_signal(f1, 7));
-        assert_eq!(refs(f1), 1);
-
-        // While a flight is settling, late signals retain their fence.
-        line.settling = true;
-        assert!(line.push_signal(f1, 7));
-        assert_eq!(refs(f1), 2);
-        assert!(line.push_signal(f2, 9));
-        assert_eq!(refs(f2), 2);
-
-        // Title releases f1 before settle: the deferred Late::Signal keeps it alive.
-        assert_eq!(release_com(f1), 1);
-        assert_eq!(crate::fence::value(f1), 0);
-
-        // Settle both signals: f1 is written safely then freed on drop; f2 reaches 9 and drops to 1.
-        for item in line.line.drain(..) {
-            match item {
-                Late::Signal(fence, value) => settle_late_signal(fence, value),
-                _ => unreachable!("only Late::Signal items queued"),
-            }
-        }
-        assert_eq!(crate::fence::value(f2), 9);
-        assert_eq!(refs(f2), 1);
-        assert_eq!(release_com(f2), 0);
-
-        // Dropping an unsettled Late::Signal also releases its fence reference.
-        assert!(line.push_signal(f3, 11));
-        assert_eq!(refs(f3), 2);
-        line.line.clear();
-        assert_eq!(refs(f3), 1);
-        assert_eq!(release_com(f3), 0);
-    }
-}
+mod late_signal_tests;
 
 /// A queue stands at `wait`, which memory does not meet now ([`late`]):
 /// whether it is met once the flights in the air have run. A flight's

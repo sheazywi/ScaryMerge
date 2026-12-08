@@ -440,40 +440,6 @@ static VTABLE: Methods<77> = Methods([
     status as *const (),                     // 0x260 product page result
 ]);
 
-#[cfg(test)]
-mod owned_tests {
-    use super::*;
-
-    #[test]
-    fn store_ids_are_12_letters_and_digits_upper_cased_once() {
-        let (ids, bad) = parse_owned(" 9pn4llbr8rch, 9PLVSSH8849X 9PN4LLBR8RCH,,bad;id, 9PN-1, 9PN4LLBR8RC, é9ABCDEFGHIJ ");
-        assert_eq!(ids, ["9PN4LLBR8RCH", "9PLVSSH8849X"]);
-        assert_eq!(bad, ["bad;id", "9PN-1", "9PN4LLBR8RC", "é9ABCDEFGHIJ"]);
-        for off in ["", "  ", "none", "OFF", "false", "0"] {
-            assert_eq!(parse_owned(off), (Vec::new(), Vec::new()), "{off:?}");
-        }
-    }
-
-    #[test]
-    fn the_first_list_given_wins_the_file_last() {
-        let given = |d, o, v, f| owned_source([("LARP_OWNED_DURABLES", d), ("LARP_OWNED", o), ("VICTORY_OWNED_DURABLES", v), ("file", f)]);
-        assert_eq!(given(Some("A"), Some("B"), Some("C"), Some("D")), Some(("LARP_OWNED_DURABLES", "A")));
-        assert_eq!(given(None, Some("B"), Some("C"), Some("D")), Some(("LARP_OWNED", "B")));
-        assert_eq!(given(None, None, Some("C"), Some("D")), Some(("VICTORY_OWNED_DURABLES", "C")));
-        assert_eq!(given(None, None, None, Some("D")), Some(("file", "D")));
-        assert_eq!(given(None, None, None, None), None);
-        // Set but empty still wins: an empty LARP_OWNED turns the file's list off.
-        assert_eq!(given(None, Some(""), None, Some("D")), Some(("LARP_OWNED", "")));
-    }
-
-    #[test]
-    fn the_asked_line_lists_each_and_the_granted_ones_to_copy() {
-        let line = asked_line(&[("9PN4LLBR8RCH".into(), true), ("9ABCDEFGHIJK".into(), false)]);
-        assert!(line.contains("9PN4LLBR8RCH (granted), 9ABCDEFGHIJK (not owned); granted: 9PN4LLBR8RCH "), "{line}");
-        assert!(asked_line(&[("9ABCDEFGHIJK".into(), false)]).contains("granted: none"));
-    }
-}
-
 /// The result functions of the store's offline calls (Skodar's larp-dilih 1.2.2 build): each
 /// has its slot, and the product page's result is in the table, not past its end.
 #[cfg(test)]
