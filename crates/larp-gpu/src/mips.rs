@@ -1700,10 +1700,12 @@ impl Store {
                     .into()
             });
             self.limit = kept_limit(None, kept_cap());
+            CAP_NOW.store(self.limit, Relaxed);
             self.trim_to_limit(frame);
             return;
         };
         self.limit = kept_limit(Some(f.target()), kept_cap());
+        CAP_NOW.store(self.limit, Relaxed);
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1714,15 +1716,17 @@ impl Store {
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
+            DROPPED_BY[1].fetch_add(bytes, Relaxed);
             free += bytes;
         }
     }
 
     fn trim_to_limit(&mut self, frame: u64) {
         while self.limit == 0 || self.kept_bytes > self.limit {
-            if self.drop_oldest(frame).is_none() {
+            let Some(bytes) = self.drop_oldest(frame) else {
                 break;
-            }
+            };
+            DROPPED_BY[0].fetch_add(bytes, Relaxed);
         }
     }
 
@@ -1768,6 +1772,18 @@ fn kept_cap() -> Option<u64> {
 fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     let mb: u64 = value?.trim().parse().ok()?;
     Some(mb.min(1 << 20) << 20)
+}
+
+/// The cap the last trim went by (`u64::MAX`: none), and the kept textures'
+/// bytes dropped since the start by the cap and for the card's budget: for
+/// the memory watch's lines (`crate::memwatch`).
+static CAP_NOW: AtomicU64 = AtomicU64::new(u64::MAX);
+static DROPPED_BY: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// [`CAP_NOW`] (`None`: no cap) and [`DROPPED_BY`].
+pub(crate) fn cap_and_dropped() -> (Option<u64>, [u64; 2]) {
+    let cap = CAP_NOW.load(Relaxed);
+    ((cap != u64::MAX).then_some(cap), DROPPED_BY.each_ref().map(|d| d.load(Relaxed)))
 }
 
 #[cfg(test)]
