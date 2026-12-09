@@ -383,10 +383,16 @@ fn close_request(message: u32, wparam: WPARAM, top_level: bool) -> Option<&'stat
     }
 }
 
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Whether final shutdown has started, including the title's suspend callbacks.
+pub fn title_ending() -> bool {
+    ENDING.load(Ordering::Acquire)
+}
+
 /// Suspends the title as the console does when it ends it, runs `then`
 /// (once), then ends the process. Returns at once; later calls do nothing.
 pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
-    static ENDING: AtomicBool = AtomicBool::new(false);
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }

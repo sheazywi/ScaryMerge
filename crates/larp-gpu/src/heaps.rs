@@ -60,6 +60,13 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// committed, as before).
 const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
+
+/// The piece a buffer of `size` bytes takes (whole 64 KiB steps); `None`
+/// where it is larger than [`MOST`] (the caller commits it).
+fn piece_len(size: u64) -> Option<u64> {
+    let len = size.max(1).next_multiple_of(STEP);
+    (len <= MOST).then_some(len)
+}
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 
@@ -87,15 +94,73 @@ impl Kind {
 
 struct Heap {
     heap: ID3D12Heap,
-    /// Free pieces: offset to length, none touching another.
-    free: BTreeMap<u64, u64>,
-    /// Their bytes.
-    free_bytes: u64,
+    free: Free,
 }
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == HEAP
+        self.free.empty(HEAP)
+    }
+}
+
+/// A heap's free pieces, apart from the heap (no device needed to test them).
+struct Free {
+    /// Offset to length, none touching another.
+    pieces: BTreeMap<u64, u64>,
+    /// Their bytes.
+    bytes: u64,
+}
+
+impl Free {
+    /// A new heap of `size` bytes whose first piece, `len` bytes at 0, is taken.
+    fn first_taken(size: u64, len: u64) -> Free {
+        let mut pieces = BTreeMap::new();
+        if size > len {
+            pieces.insert(len, size - len);
+        }
+        Free {
+            pieces,
+            bytes: size - len,
+        }
+    }
+
+    /// The first free piece at least `len` long: its offset and length.
+    fn fit(&self, len: u64) -> Option<(u64, u64)> {
+        self.pieces
+            .iter()
+            .find(|&(_, &n)| n >= len)
+            .map(|(&at, &n)| (at, n))
+    }
+
+    /// `len` bytes taken from the front of the free piece of `n` at `at` ([`Free::fit`]'s).
+    fn take(&mut self, at: u64, n: u64, len: u64) {
+        self.pieces.remove(&at);
+        if n > len {
+            self.pieces.insert(at + len, n - len);
+        }
+        self.bytes -= len;
+    }
+
+    /// A piece free again: joined with the free pieces beside it.
+    fn give_back(&mut self, mut at: u64, mut len: u64) {
+        self.bytes += len;
+        if let Some((&before, &n)) = self.pieces.range(..at).next_back()
+            && before + n == at
+        {
+            self.pieces.remove(&before);
+            at = before;
+            len += n;
+        }
+        if let Some(&n) = self.pieces.get(&(at + len)) {
+            self.pieces.remove(&(at + len));
+            len += n;
+        }
+        self.pieces.insert(at, len);
+    }
+
+    /// Every piece of a heap of `size` bytes is free.
+    fn empty(&self, size: u64) -> bool {
+        self.bytes == size
     }
 }
 
@@ -151,18 +216,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             .enumerate()
             .filter_map(|(i, h)| {
                 let h = h.as_ref()?;
-                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
-                Some((h.free_bytes, i, at, n))
+                let (at, n) = h.free.fit(len)?;
+                Some((h.free.bytes, i, at, n))
             })
             .min_by_key(|&(free, ..)| free);
         if let Some((_, i, at, n)) = fullest
             && let Some(h) = pool.heaps[i].as_mut()
         {
-            h.free.remove(&at);
-            if n > len {
-                h.free.insert(at + len, n - len);
-            }
-            h.free_bytes -= len;
+            h.free.take(at, n, len);
             let got = (h.heap.clone(), i, at);
             // `LARP_HEAP_AHEAD=1`: room under the kind's line and fewer
             // empty heaps than its spares: the next heap is made ahead, on
@@ -223,11 +284,10 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         if kind == Kind::Card { crate::residency::Priority::Critical } else { crate::residency::Priority::Low },
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
-    let mut free = BTreeMap::new();
-    if HEAP > len {
-        free.insert(len, HEAP - len);
-    }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len };
+    let made = Heap {
+        heap: heap.clone(),
+        free: Free::first_taken(HEAP, len),
+    };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
@@ -273,24 +333,12 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
 /// A piece free again: joined with the free pieces beside it. A heap it
 /// leaves empty is released unless it is its kind's spare (module comment,
 /// "Heaps go back").
-fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
+fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
     let released = {
         let mut pools = pools();
         let pool = &mut pools[kind];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
-        h.free_bytes += len;
-        if let Some((&before, &n)) = h.free.range(..at).next_back()
-            && before + n == at
-        {
-            h.free.remove(&before);
-            at = before;
-            len += n;
-        }
-        if let Some(&n) = h.free.get(&(at + len)) {
-            h.free.remove(&(at + len));
-            len += n;
-        }
-        h.free.insert(at, len);
+        h.free.give_back(at, len);
         // Spares kept: one, or (`LARP_HEAP_AHEAD=1`) two for a kind that grew
         // twice in a minute ([`spares`]).
         let keep = if ahead_mode() == 2 { spares(kind) } else { 1 };
@@ -395,10 +443,7 @@ pub(crate) fn buffer(
     state: D3D12_RESOURCE_STATES,
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
-    let len = size.max(1).next_multiple_of(STEP);
-    if len > MOST {
-        return None;
-    }
+    let len = piece_len(size)?;
     let (heap, number, at) = take(device, kind, len)?;
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -657,7 +702,7 @@ fn note_grown(kind: Kind) {
 /// Under the lock: whether `pool` of `kind` is short of room ahead.
 fn short_of_room(pool: &Pool, kind: Kind) -> bool {
     let (free, empty) =
-        pool.heaps.iter().flatten().fold((0u64, 0usize), |(f, e), h| (f + h.free_bytes, e + usize::from(h.empty())));
+        pool.heaps.iter().flatten().fold((0u64, 0usize), |(f, e), h| (f + h.free.bytes, e + usize::from(h.empty())));
     free < line(kind) && empty < spares(kind as usize)
 }
 
@@ -937,10 +982,9 @@ fn ahead_make(kind: Kind) -> bool {
     crate::made::at("heap of placed buffers", HEAP);
     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
     crate::host::name(&heap, || "a heap of placed buffers (made ahead)".into());
-    let mut free = BTreeMap::new();
-    free.insert(0, HEAP);
+    let free = Free::first_taken(HEAP, 0);
     LAST_AHEAD.lock().unwrap_or_else(|e| e.into_inner())[kind as usize] = (heap.as_raw() as usize, now, 0);
-    let made = Heap { heap, free, free_bytes: HEAP };
+    let made = Heap { heap, free };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     match pool.heaps.iter().position(Option::is_none) {
@@ -984,9 +1028,8 @@ fn upload_prestock() {
         crate::made::at("heap of placed buffers", HEAP);
         crate::hostmem::heap_of_pieces(Kind::Upload.place(), HEAP);
         crate::host::name(&heap, || "a heap of placed buffers (upload, stocked at start)".into());
-        let mut free = BTreeMap::new();
-        free.insert(0, HEAP);
-        let made = Heap { heap, free, free_bytes: HEAP };
+        let free = Free::first_taken(HEAP, 0);
+        let made = Heap { heap, free };
         let mut pools = pools();
         let pool = &mut pools[Kind::Upload as usize];
         match pool.heaps.iter().position(Option::is_none) {
@@ -1014,7 +1057,7 @@ fn ahead_line(exit: bool) {
     // Free bytes in each kind's heaps (held idle), now.
     let idle_now: [u64; 4] = {
         let pools = pools();
-        std::array::from_fn(|k| pools[k].heaps.iter().flatten().map(|h| h.free_bytes).sum())
+        std::array::from_fn(|k| pools[k].heaps.iter().flatten().map(|h| h.free.bytes).sum())
     };
     for (k, i) in idle_now.iter().enumerate() {
         IDLE_MAX[k].fetch_max(*i, Ordering::Relaxed);
@@ -1072,4 +1115,57 @@ fn ahead_line(exit: bool) {
         PRESTOCK_NS.load(Ordering::Relaxed) as f64 / 1e6,
         upload_bound() >> 20
     );
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_is_whole_steps_up_to_the_largest() {
+        assert_eq!(piece_len(0), Some(STEP));
+        assert_eq!(piece_len(STEP + 1), Some(2 * STEP));
+        assert_eq!(piece_len(MOST - 1), Some(MOST));
+        assert_eq!(piece_len(MOST), Some(MOST));
+        // Larger buffers are committed, not placed.
+        assert_eq!(piece_len(MOST + 1), None);
+    }
+
+    /// A heap as large as its largest piece: that piece fills it and
+    /// leaves no free piece behind.
+    #[test]
+    fn a_heap_filled_by_one_piece_is_empty_once_it_is_back() {
+        let mut free = Free::first_taken(MOST, MOST);
+        assert!(free.pieces.is_empty());
+        assert!(!free.empty(MOST));
+        assert_eq!(free.fit(STEP), None);
+        free.give_back(0, MOST);
+        assert!(free.empty(MOST));
+        assert_eq!(free.pieces.iter().collect::<Vec<_>>(), [(&0, &MOST)]);
+    }
+
+    #[test]
+    fn a_heap_is_empty_only_after_its_last_piece_is_back() {
+        let mut free = Free::first_taken(HEAP, STEP);
+        let mut taken = vec![(0, STEP)];
+        for len in [3 * STEP, 8 * STEP, 100 * STEP] {
+            let (at, n) = free.fit(len).expect("room");
+            free.take(at, n, len);
+            taken.push((at, len));
+        }
+        // The rest of the heap, so that no byte is free.
+        let (at, n) = free.fit(STEP).expect("room");
+        free.take(at, n, n);
+        taken.push((at, n));
+        assert_eq!(free.bytes, 0);
+        // Back out of order, the last one between two free pieces.
+        for &i in &[0, 2, 4, 1] {
+            let (at, len) = taken[i];
+            free.give_back(at, len);
+            assert!(!free.empty(HEAP));
+        }
+        let (at, len) = taken[3];
+        free.give_back(at, len);
+        assert!(free.empty(HEAP));
+        assert_eq!(free.pieces.iter().collect::<Vec<_>>(), [(&0, &HEAP)]);
+    }
 }

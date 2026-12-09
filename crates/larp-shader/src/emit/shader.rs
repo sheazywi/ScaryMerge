@@ -218,9 +218,7 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 /// drivers (seen on generations 20 to 50, drivers 566 to 621) return stale
 /// values for some reads of root constants at a row the code names, in pixel
 /// programs of mesh-shader pipelines (objects drawn black or flashing). The
-/// same rows read at an unknown row are always right. `LARP_NV_USER_ZERO=0`
-/// reads them at the named rows again (`super::nv_user_zero`). Ported from
-/// larpcity/larp#2811 (cafeoh).
+/// same rows read at an unknown row are always right.
 pub const USER_ZERO: u32 = 0x10a;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.

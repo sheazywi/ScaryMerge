@@ -15,6 +15,34 @@ Policy chosen by the owner: **larp-main wins wherever both builds implement the 
 DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
 to; both upstream push URLs are disabled.
 
+## Fourth re-merge (2026-12-09)
+
+| Upstream | Up to |
+|---|---|
+| `larpcity/larp` main, merged | `f2f86d22` (v1.3.0 and 88 commits after `9b3d8db9`) |
+| DILIH `main` | nothing new: `6b9db2a4` is the 1.2.4.2 source already taken (`4fa2efdc`) |
+| DILIH `playtest` | **not taken**: 1.3 playtest RC2 (`dfc3ca04`), a release candidate "not final"; 57,000 lines changed, among them a split of the translator (`lower/valu.rs`, `perm.rs`, ...) that cannot sit on larpcity's `lower.rs` |
+
+Where larpcity landed what the merged tree had taken from DILIH, larpcity's copy is kept:
+
+- NVIDIA user-data row (#2811): larpcity's `set_host_nvidia` replaces the port; `LARP_NV_USER_ZERO` and
+  its `user_zero_tests.rs` are gone. (`LARP_HOST_MIN_WAVE` stays with it: `set_host_min_wave`.)
+- 16-bit interpolation into the high half (#4584): larpcity's lowering. `LARP_INTERP_HIGH_HALF=report`
+  still counts.
+- Tiled shadow programs (#432): lane pairs on 32-lane hosts, from larpcity's `whole.rs` and
+  `stripped_gone.rs`. DILIH's `LOOPS_OPEN` list stays, but no longer touches those programs; the two
+  `WaveWide` entries of ours (deferred lighting, local shadow trace) stay.
+- Heap free lists (`Free`): the `LARP_HEAP_AHEAD` code (DILIH) now runs on larpcity's `Free` type.
+- Fence spin (`WaitOnAddress`, #4477): larpcity's hook and DILIH's tint fix are both installed.
+- `levers::minmax_skips` (`LARP_MINMAX_NONZERO`) joins larpcity's `LARP_HOST_FLOAT` test; both off by default.
+
+Dropped with the merge: the present-time back buffer transition tests (`present_back_end_transitions`
+is not in this tree: its present path is the older one, as before this merge); our
+`stripped_gone_programs_have_no_whole_rule` test (larpcity has both rules on purpose).
+Four more `host.rs` test modules are files under `host/` to stay under the size limit.
+
+**Grizzly** (a fork of CNF's larp) was asked about and is **not merged**: no public repository was found.
+
 ## Third re-merge (2026-12-08)
 
 | Upstream | Up to |

@@ -126,7 +126,7 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_uses_wave32, pin_droppable, set_host_max_wave, set_host_min_wave};
+pub use lower::{host_float_bits, host_nvidia, host_uses_wave32, pin_droppable, set_host_max_wave, set_host_min_wave, set_host_nvidia};
 pub use rect::rect_list_gs;
 pub use interphigh::{InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary};
 pub use shader::{
@@ -215,15 +215,6 @@ pub fn set_host_vendor(id: u32) {
 /// where the host GPU is AMD's on Windows (never measured under vkd3d-proton), off elsewhere.
 fn amd_default(asked: Option<bool>, vendor: u32, wine: bool) -> bool {
     asked.unwrap_or(vendor == AMD && !wine)
-}
-
-/// Whether this host's graphics stages add the host's zero to their user-data rows
-/// ([`USER_ZERO`] says why): on an NVIDIA card, unless `LARP_NV_USER_ZERO=0`. Part of the
-/// translation: the shader cache keys on it (and the switch is in [`crate::SWITCHES`]).
-pub fn nv_user_zero() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == 0x10DE
-        && !*OFF.get_or_init(|| std::env::var("LARP_NV_USER_ZERO").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// A switch for AMD's compiler ([`amd_default`]); `asked` keeps what the environment says.

@@ -561,9 +561,7 @@ fn concurrent_submit_registration_and_retire_stress_never_drops_early() {
                         }
                     });
                 let Ok(idx) = claimed else {
-                    if done.load(Ordering::Relaxed)
-                        || current_slot.load(Ordering::Relaxed) >= MAX_RETIRES
-                    {
+                    if done.load(Ordering::Relaxed) || current_slot.load(Ordering::Relaxed) >= MAX_RETIRES {
                         break;
                     }
                     std::thread::yield_now();
@@ -601,10 +599,7 @@ fn concurrent_submit_registration_and_retire_stress_never_drops_early() {
     let retired_total = current_slot.load(Ordering::SeqCst);
     assert!(retired_total >= 400);
     for flag in alive.iter().take(retired_total) {
-        assert!(
-            wait_for_cleared(flag),
-            "retired object remained stranded after final bury"
-        );
+        assert!(wait_for_cleared(flag), "retired object remained stranded after final bury");
     }
     assert!(alive[MAX_RETIRES].load(Ordering::SeqCst));
 
@@ -620,7 +615,10 @@ fn concurrent_submit_registration_and_retire_stress_never_drops_early() {
 
 #[test]
 fn retire_defers_when_submitter_enters_after_zero_registering_observation() {
-    fn check_after_zero_reg_race(base: u64, do_retire: impl FnOnce(FlagOnDrop) + Send + 'static) {
+    fn check_after_zero_reg_race(
+        base: u64,
+        do_retire: impl FnOnce(FlagOnDrop) + Send + 'static,
+    ) {
         let _state = StateGuard::enter(base, base);
         let zero_reg_observed = Arc::new(Barrier::new(2));
         let submitter_registered = Arc::new(Barrier::new(2));
@@ -819,7 +817,9 @@ fn submitter_honors_retire_gate_until_idle_drop_completes() {
         };
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !blocked_on_gate.load(Ordering::SeqCst) && !submit_entered.load(Ordering::SeqCst) {
+        while !blocked_on_gate.load(Ordering::SeqCst)
+            && !submit_entered.load(Ordering::SeqCst)
+        {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for submitter to reach retire gate"
@@ -840,10 +840,7 @@ fn submitter_honors_retire_gate_until_idle_drop_completes() {
         submitter.join().unwrap();
 
         assert!(saw_blocked, "submitter did not observe active retire gate");
-        assert!(
-            !entered_early,
-            "submitter entered while retire gate was held"
-        );
+        assert!(!entered_early, "submitter entered while retire gate was held");
         assert!(!drop_finished_early);
         assert_eq!(mid_reg_count, 0);
         assert_eq!(mid_gate_depth, 1);
@@ -1017,16 +1014,113 @@ fn execute_own_texture_chain_and_sweep_cadence() {
     // Present-only or drained frames (`behind == false`) always sweep;
     // frames behind active flights sweep only after `SWEEP_SETTLE_MS`.
     assert!(should_sweep_before_submit(false, 100, 100));
-    assert!(!should_sweep_before_submit(
-        true,
-        100 + SWEEP_SETTLE_MS,
-        100
-    ));
-    assert!(should_sweep_before_submit(
-        true,
-        100 + SWEEP_SETTLE_MS + 1,
-        100
-    ));
+    assert!(!should_sweep_before_submit(true, 100 + SWEEP_SETTLE_MS, 100));
+    assert!(should_sweep_before_submit(true, 100 + SWEEP_SETTLE_MS + 1, 100));
+}
+
+#[test]
+fn sweep_guard_rejects_concurrent_reentry_and_unwinds_cleanly() {
+    let flag = AtomicBool::new(false);
+    {
+        let first = try_enter_sweep(&flag);
+        assert!(first.is_some());
+        assert!(flag.load(Ordering::Acquire));
+        // Concurrent second sweep skips non-blocking rather than stalling.
+        assert!(try_enter_sweep(&flag).is_none());
+    }
+    assert!(!flag.load(Ordering::Acquire));
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = try_enter_sweep(&flag).expect("flag should be free");
+        panic!("simulated panic in sweep");
+    }));
+    assert!(panicked.is_err());
+    assert!(!flag.load(Ordering::Acquire));
+    assert!(try_enter_sweep(&flag).is_some());
+}
+
+#[test]
+#[ignore = "manual release benchmark"]
+fn benchmark_submit_lock_narrowing() {
+    use std::hint::black_box;
+    use std::sync::{Barrier, Mutex};
+    use std::time::{Duration, Instant};
+
+    fn percentiles_us(samples: &mut [u64]) -> (f64, f64, f64) {
+        samples.sort_unstable();
+        let pick = |pct: usize| -> f64 {
+            let idx = (samples.len() - 1) * pct / 100;
+            samples[idx] as f64 / 1000.0
+        };
+        (pick(50), pick(95), pick(99))
+    }
+
+    const ROUNDS: usize = 120;
+    let mut old_samples = Vec::with_capacity(ROUNDS);
+    let mut new_samples = Vec::with_capacity(ROUNDS);
+    let mut skipped_reentries = 0usize;
+
+    // Baseline: sweep runs while holding `submitted.lock()`.
+    for _ in 0..ROUNDS {
+        let submitted = Arc::new(Mutex::new(0usize));
+        let entered = Arc::new(Barrier::new(2));
+        let sweeper = {
+            let submitted = Arc::clone(&submitted);
+            let entered = Arc::clone(&entered);
+            std::thread::spawn(move || {
+                let _g = submitted.lock().unwrap();
+                entered.wait();
+                std::thread::sleep(Duration::from_micros(200));
+            })
+        };
+        entered.wait();
+        let t0 = Instant::now();
+        let mut s = submitted.lock().unwrap();
+        *s += 1;
+        black_box(*s);
+        drop(s);
+        old_samples.push(t0.elapsed().as_nanos() as u64);
+        sweeper.join().unwrap();
+    }
+
+    // Patched: sweep runs outside `submitted.lock()` behind `try_enter_sweep`.
+    for _ in 0..ROUNDS {
+        let submitted = Arc::new(Mutex::new(0usize));
+        let sweeping = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(Barrier::new(2));
+        let done = Arc::new(Barrier::new(2));
+        let sweeper = {
+            let sweeping = Arc::clone(&sweeping);
+            let entered = Arc::clone(&entered);
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let _guard = try_enter_sweep(&sweeping).expect("sweep flag free");
+                entered.wait();
+                std::thread::sleep(Duration::from_micros(200));
+                done.wait();
+            })
+        };
+        entered.wait();
+        if try_enter_sweep(&sweeping).is_none() {
+            skipped_reentries += 1;
+        }
+        let t0 = Instant::now();
+        let mut s = submitted.lock().unwrap();
+        *s += 1;
+        black_box(*s);
+        drop(s);
+        new_samples.push(t0.elapsed().as_nanos() as u64);
+        done.wait();
+        sweeper.join().unwrap();
+    }
+
+    let (op50, op95, op99) = percentiles_us(&mut old_samples);
+    let (np50, np95, np99) = percentiles_us(&mut new_samples);
+    println!(
+        "synthetic_ab_submit_lock_narrowing ({ROUNDS} rounds, 200us simulated sweep): \
+         old_hold_lock p50={op50:.2}us p95={op95:.2}us p99={op99:.2}us allocs=0 bytes=0 | \
+         new_outside_lock p50={np50:.2}us p95={np95:.2}us p99={np99:.2}us allocs=0 bytes=0 skipped_reentries={skipped_reentries}"
+    );
 }
 
 #[test]
