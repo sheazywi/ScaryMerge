@@ -220,6 +220,14 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 /// programs of mesh-shader pipelines (objects drawn black or flashing). The
 /// same rows read at an unknown row are always right.
 pub const USER_ZERO: u32 = 0x10a;
+/// `RootType::Other` codes of the user-data dwords the host sets for the view being drawn
+/// (`LARP_MULTIVIEW=1`, `levers.rs` `view_position`): five floats, the first at this code and the
+/// rest after it. A vertex program's clip position leaves as `x' = ax * x + bx * w + cx` and
+/// `y' = ay * y + by * w`, with `(ax, bx, cx, ay, by)` read from these; the identity is
+/// `(1, 0, 0, 1, 0)`. A sideways move of the camera by `d` (view space) is `cx = -P00 * d`.
+pub const USER_VIEW: u32 = 0x10b;
+/// The dwords from [`USER_VIEW`].
+pub const USER_VIEW_WORDS: u32 = 5;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

@@ -15253,12 +15253,30 @@ impl<'a> Lower<'a> {
             el.usage |= 1 << col;
             // A pixel program's float colour target (`LARP_COLOUR_GUARD`).
             let target = !mesh && pixel && el.kind == 16 && el.comp == 9;
+            // A vertex program's clip position, x or y, as the view being drawn wants it
+            // (`LARP_MULTIVIEW`, [`Lower::view_position`]).
+            let position = levers::multiview_on() && !pixel && !primitive && half.is_none() && el.kind == 3 && el.comp == 9 && col < 2;
             let (suffix, x) = match el.comp {
                 9 if half.is_some() => (".f32", self.as_float(x)),
                 9 => {
                     let f = match self.floats.get(&value) {
                         Some(&f) => f,
                         None => self.as_float(x),
+                    };
+                    let f = if position {
+                        let w = match e.values[3] {
+                            Some(wv) => match self.floats.get(&wv) {
+                                Some(&wf) => Some(wf),
+                                None => {
+                                    let wi = self.i32_of(wv)?;
+                                    Some(self.as_float(wi))
+                                }
+                            },
+                            None => None,
+                        };
+                        self.view_position(col, f, w)
+                    } else {
+                        f
                     };
                     (".f32", f)
                 }

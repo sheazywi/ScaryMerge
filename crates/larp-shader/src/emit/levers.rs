@@ -86,6 +86,11 @@ pub(super) fn bfe_native_on() -> bool {
     once!("LARP_BFE_NATIVE")
 }
 
+/// `LARP_MULTIVIEW=1`: see [`Lower::view_position`].
+pub(super) fn multiview_on() -> bool {
+    once!("LARP_MULTIVIEW")
+}
+
 fn colour_guard_on() -> bool {
     once!("LARP_COLOUR_GUARD")
 }
@@ -216,6 +221,34 @@ impl Lower<'_> {
         let r = self.s.m.select(c, over, big, bits);
         let r = self.s.m.select(c, nan, zero, r);
         self.as_float(r)
+    }
+
+    /// `LARP_MULTIVIEW=1`: channel `col` (0 = x, 1 = y) of a vertex program's clip position `f`
+    /// as the view being drawn wants it: `a * f + b * w + c` (x) or `a * f + b * w` (y), the
+    /// numbers the host sets for each draw (`USER_VIEW`; the identity leaves the position as
+    /// it is). `w` is the position's own fourth channel, exported with it. Off, or without a
+    /// `w`: `f` as it is.
+    pub(super) fn view_position(&mut self, col: u8, f: V, w: Option<V>) -> V {
+        use crate::emit::shader::{USER_VIEW, USER_VIEW_WORDS};
+        let Some(w) = w.filter(|_| multiview_on() && col < 2) else {
+            return f;
+        };
+        let word = |l: &mut Self, k: u32| {
+            let bits = l.host_word(crate::native::RootType::Other(USER_VIEW + k), 0, 0);
+            l.as_float(bits)
+        };
+        debug_assert!(USER_VIEW_WORDS == 5);
+        let (a, b, c) = if col == 0 {
+            (word(self, 0), word(self, 1), Some(word(self, 2)))
+        } else {
+            (word(self, 3), word(self, 4), None)
+        };
+        let c = match c {
+            Some(c) => c,
+            None => self.s.m.f32(0),
+        };
+        let bw = self.fmad(b, w, c);
+        self.fmad(a, f, bw)
     }
 
     /// `LARP_LEGACY_NEUTRAL=1` / `LARP_LEGACY_FINITE=1`: the legacy product (0 × anything

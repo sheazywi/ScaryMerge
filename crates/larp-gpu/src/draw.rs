@@ -3255,6 +3255,10 @@ impl State {
         if kind == USER_QUAD_MASK {
             return self.quad_bits;
         }
+        // The view being drawn (`LARP_MULTIVIEW`, `crate::multiview`).
+        if kind.wrapping_sub(larp_shader::emit::USER_VIEW) < larp_shader::emit::USER_VIEW_WORDS {
+            return crate::multiview::word(kind - larp_shader::emit::USER_VIEW);
+        }
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
