@@ -91,6 +91,13 @@ pub(super) fn multiview_on() -> bool {
     once!("LARP_MULTIVIEW")
 }
 
+static VIEW_POSITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The clip position channels [`Lower::view_position`] has changed since the start.
+pub(super) fn view_positions() -> u64 {
+    VIEW_POSITIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn colour_guard_on() -> bool {
     once!("LARP_COLOUR_GUARD")
 }
@@ -243,6 +250,7 @@ impl Lower<'_> {
         } else {
             (word(self, 3), word(self, 4), None)
         };
+        VIEW_POSITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let c = match c {
             Some(c) => c,
             None => self.s.m.f32(0),

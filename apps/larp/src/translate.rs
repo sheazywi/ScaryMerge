@@ -320,6 +320,12 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    if larp_shader::emit::multiview_positions() > 0 {
+        println!(
+            "multiview    {} clip position channels changed for the view (LARP_MULTIVIEW=1)",
+            larp_shader::emit::multiview_positions()
+        );
+    }
     let mut lines = t.lines;
     lines.sort();
     for l in lines {

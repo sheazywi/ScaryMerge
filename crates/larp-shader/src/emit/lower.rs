@@ -2664,6 +2664,11 @@ pub(super) fn lane_reads(p: &Program, stage: HwStage, wave64: bool) -> [usize; 3
     n
 }
 
+/// The clip position channels `LARP_MULTIVIEW=1` has changed in translated programs so far.
+pub fn multiview_positions() -> u64 {
+    levers::view_positions()
+}
+
 /// Whether lowering uses the forms for an adapter limited to 32 lanes.
 pub fn host_uses_wave32() -> bool {
     // (lane pairs: lowered for waves of 64, which the pairing then makes of the host's)
