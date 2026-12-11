@@ -22,7 +22,40 @@ static WORDS: [AtomicU32; 5] = [
 
 /// Dword `k` (0 to 4) of the view's numbers, as the bits of a float: what a draw binds.
 pub(crate) fn word(k: u32) -> u32 {
+    watch_file();
     WORDS.get(k as usize).map_or(0, |w| w.load(Ordering::Relaxed))
+}
+
+/// For trying a view by hand (phase 3 of the plan): the file named by `LARP_MULTIVIEW_FILE`
+/// (default `multiview.txt` in the working folder) holds five numbers, `ax bx cx ay by`, and is
+/// read again every second; no file, or one that does not parse, leaves the view as it is. Started
+/// by the first draw that binds a view number.
+fn watch_file() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let path = std::env::var_os("LARP_MULTIVIEW_FILE").map_or_else(|| std::path::PathBuf::from("multiview.txt"), Into::into);
+        let spawned = std::thread::Builder::new().name("larp-multiview".into()).spawn(move || {
+            let mut last = String::new();
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&path)
+                    && text != last
+                {
+                    let numbers: Vec<f32> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                    if let Ok(view) = <[f32; 5]>::try_from(numbers) {
+                        set_view(view);
+                        tracing::info!(?view, "multiview: the view numbers set from the file");
+                    } else {
+                        tracing::warn!("multiview: the file does not hold five numbers; the view is as it was");
+                    }
+                    last = text;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "multiview: the file watcher was not started");
+        }
+    });
 }
 
 /// Sets the view's numbers (`ax, bx, cx, ay, by`) for the draws bound from now on.
