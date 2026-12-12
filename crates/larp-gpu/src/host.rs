@@ -3023,7 +3023,7 @@ fn create() -> windows::core::Result<Host> {
         }
         // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
         // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
+        if !crate::xefg::on() && crate::slfg::backend_streamline() {
             crate::slfg::init();
         }
         tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
@@ -15381,6 +15381,7 @@ impl Host {
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
@@ -15401,6 +15402,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -15437,7 +15439,7 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
-        if !streamline
+        if !streamline && !crate::xefg::on()
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -15494,7 +15496,20 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                let warped = if crate::framewarp::direct_active() {
+                    crate::dlssfg::take_for_framewarp().and_then(|inputs| {
+                        let result = crate::framewarp::record_warp(
+                            self, list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                            [width, height], format, &inputs, false,
+                        );
+                        copy.hold(Box::new(inputs.depth));
+                        result
+                    })
+                } else {
+                    None
+                };
+                list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
+                if let Some(output) = warped { copy.hold(Box::new(output)); }
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -15503,6 +15518,11 @@ impl Host {
                 }
                 for plane in &over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
+                }
+            }
+            if crate::xefg::presents() {
+                if let Some(inputs) = crate::xefg::tag(list, whole, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                    copy.hold(Box::new(inputs));
                 }
             }
             let capture = crate::capture::wanted(frame)
@@ -15560,7 +15580,9 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
+                if crate::xefg::presents() { crate::xefg::before_present(); }
                 presented(p.swap_chain.Present(0, present_flags()));
+                if crate::xefg::presents() { crate::xefg::after_present(); }
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -15667,7 +15689,11 @@ impl Host {
             let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
-            let swap_chain = match proxied {
+            let swap_chain = if let Some(intel) = crate::xefg::swap_chain(
+                &factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc,
+            ) {
+                intel
+            } else { match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
                     swap_chain
@@ -15681,7 +15707,7 @@ impl Host {
                 None => factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?,
-            };
+            }};
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
@@ -15811,6 +15837,13 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
             SetThreadDpiAwarenessContext(was);
         }
         (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
+    }
+}
+
+impl Host {
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: the host owns a live graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 }
 

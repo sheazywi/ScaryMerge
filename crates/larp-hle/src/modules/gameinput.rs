@@ -1054,6 +1054,12 @@ impl Hub {
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        if larp_gpu::framewarp::active() {
+            larp_gpu::framewarp::set_menu_locked(blocked);
+            larp_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
+            let (x, y) = pads.first().and_then(Option::as_ref).map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
+            larp_gpu::framewarp::record_stick(x, y);
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

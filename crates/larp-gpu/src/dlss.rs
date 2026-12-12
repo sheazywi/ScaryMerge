@@ -174,8 +174,114 @@ fn pick(asked: u32, ready: impl Fn(u32) -> bool) -> u32 {
     }
 }
 
+const OWN_SCALE: u32 = (2.0f32 / 3.0).to_bits();
+
+/// The render size while the title's own upscaler answers (its temporal anti-aliasing,
+/// `CS_TAA2_Resolve`, which resolves and scales the scene up to the output), as a part of the
+/// output size: the settings' "Render scale (upscaler off)" (`scaling_mode`), an `f32`'s bits; 0
+/// for the title's own ([`OWN_DEFAULT`]). Taken at the title's frame reset as the rest of what is
+/// asked; `apps/larp` `temporal_scale` writes it into the title's scene scale there.
+static ASKED_OWN_SCALE: AtomicU32 = AtomicU32::new(0);
+
+/// The title's own scene scale as the image held it at the start: two thirds, or the most a
+/// native ultrawide output renders (`apps/larp` `ultrawide_output`).
+static OWN_DEFAULT: AtomicU32 = AtomicU32::new(OWN_SCALE);
+
+/// The scale's bits asked for the title's own upscaler: the one chosen, else its own.
+fn own_bits() -> u32 {
+    match ASKED_OWN_SCALE.load(Relaxed) {
+        0 => OWN_DEFAULT.load(Relaxed),
+        bits => bits,
+    }
+}
+
+/// What is asked for, as [`TAKEN`] holds it, from `upscaler`, the scale's bits for DLSS or FSR
+/// (`scale`) and for the title's own (`own`). Only the scale of the upscaler asked is part of it:
+/// Upscaler mode changed with the upscaler off asks for no frame reset (larp-dilih 1.3: it flashed
+/// the screen) and is taken once DLSS or FSR is; the render scale for the title's own, changed
+/// with it off, likewise.
+fn asked_as(upscaler: u32, scale: u32, own: u32) -> u64 {
+    let scale = if upscaler == OWN { own } else { scale };
+    u64::from(scale) | u64::from(upscaler) << UPSCALER_SHIFT
+}
+
+/// Asks for the render size while the title's own upscaler answers (Upscaler off): `scale` of the
+/// output size each side (0.33 to 1.0; 1.0 is native, the output's size), `None` for the title's
+/// own (two thirds). From any thread; taken at the title's frame reset (module comment).
+pub fn ask_own_scale(scale: Option<f64>) {
+    let bits = scale.filter(|s| s.is_finite() && *s > 0.0).map_or(0, |s| (s.clamp(0.33, 1.0) as f32).to_bits());
+    ASKED_OWN_SCALE.store(bits, Relaxed);
+}
+
+/// The title's scene scale as its image holds it at the start, before anything of ours is
+/// asked of it (`apps/larp` `temporal_scale`): the title's own upscaler's default.
+pub fn own_scale_default(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        OWN_DEFAULT.store(scale.to_bits(), Relaxed);
+    }
+}
+
+/// The scene scale the title's own upscaler is to render at as the title was last told (at its
+/// last frame reset; before its first question, as asked): `None` while DLSS or FSR answers, whose
+/// render size is not the title's scene scale. Where the layer answers nothing (no DLSS, FSR or
+/// hook: [`not_used`]) the title's own always runs.
+pub fn own_scale() -> Option<f32> {
+    let current = match TAKEN.load(Relaxed) {
+        NOT_TAKEN => asked_for(),
+        taken => taken,
+    };
+    own_scale_of(NOT_USED.get().is_some(), current, own_bits())
+}
+
+/// [`own_scale`] from whether the layer answers nothing (`not_used`), what the title was told
+/// (`current`, as [`TAKEN`] holds it) and the own scale asked (`own`, bits).
+fn own_scale_of(not_used: bool, current: u64, own: u32) -> Option<f32> {
+    if not_used {
+        return Some(f32::from_bits(own));
+    }
+    (upscaler_of(current) == OWN).then(|| f32::from_bits(current as u32))
+}
+
+/// For the settings menu's "Render scale (upscaler off)" row: how it stands.
+pub fn own_scale_status() -> String {
+    let asked = f32::from_bits(own_bits());
+    let percent = |s: f32| if (s - 1.0).abs() < 1e-4 { "100% (native)".to_owned() } else { format!("{:.0}%", s * 100.0) };
+    match own_scale() {
+        None => format!("Used with Upscaler off; now DLSS or FSR answers (at Upscaler mode's size). Asked: {}.", percent(asked)),
+        Some(s) if (s - asked).abs() > 1e-6 => format!(
+            "The game's TAA renders at {}; {} {}",
+            percent(s),
+            percent(asked),
+            if live() { "at the title's frame reset." } else { "at the next start." }
+        ),
+        Some(s) => format!("The game's own anti-aliasing (TAA) renders at {} of the output a side.", percent(s)),
+    }
+}
+
+pub const MOST_RENDER_TILES: u64 = crate::indirect::SPLIT as u64 * crate::indirect::PART as u64 / 8;
+// The final gather's 8 groups a tile fit the parts at the most tiles.
+const _: () = assert!(MOST_RENDER_TILES * 8 <= crate::indirect::SPLIT as u64 * crate::indirect::PART as u64);
+
+/// The widest render size: 4K's. Past it the title's lighting stops short of the right
+/// edge (issue 228: 5120x2160 at DLAA, 4400 wide, dark from about 4064 on), though the
+/// tiles fit [`MOST_RENDER_TILES`].
+pub const MOST_RENDER_WIDTH: i32 = 3840;
+
+/// The largest render scale for a `width` x `height` output whose render size is at
+/// most [`MOST_RENDER_WIDTH`] wide and, each side rounded up to the grid, has at most
+/// [`MOST_RENDER_TILES`]: 1.0 up to 4K's width and pixels (5120x2160 and 5120x2880
+/// 0.75, 7680x4320 0.5).
+pub fn most_render_scale(width: i32, height: i32) -> f64 {
+    let tiles = |s: f64| (f64::from(width) * s / f64::from(GRID)).ceil() * (f64::from(height) * s / f64::from(GRID)).ceil();
+    let mut scale = (f64::from(MOST_RENDER_WIDTH) / f64::from(width.max(1))).min(1.0);
+    while scale > 0.1 && tiles(scale) > MOST_RENDER_TILES as f64 {
+        scale -= 0.005;
+    }
+    scale
+}
+
 fn asked_for() -> u64 {
-    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    asked_as(asked_upscaler(), ASKED_SCALE.load(Relaxed), own_bits())
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`], [`FSR`], [`DITTO`] or [`DLSS_RR`]; `None` (or any other
@@ -1069,7 +1175,8 @@ pub fn prepare() -> Result<String, String> {
     let model = model_folder();
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        model.iter().chain(crate::framewarp::latewarp_search_dir().iter().filter(|p| Some(*p) != model.as_ref()))
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).collect(),
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {

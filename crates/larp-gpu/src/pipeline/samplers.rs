@@ -39,6 +39,22 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 /// border, least and greatest LOD (bits).
 type Words = [u32; 10];
 
+/// Preserve the original places exactly and append only promoted anisotropic samplers.
+fn seeded() -> &'static [Words] {
+    static ANISO: OnceLock<Vec<Words>> = OnceLock::new();
+    if !crate::aniso16::on() { return &TITLE; }
+    ANISO.get_or_init(|| {
+        let mut entries = TITLE.to_vec();
+        for mut w in TITLE {
+            if crate::aniso16::anisotropic(w[0]) {
+                w[5] = 16;
+                if !entries.contains(&w) { entries.push(w); }
+            }
+        }
+        entries
+    })
+}
+
 /// Every static sampler of the title's shaders and of `shaders/replace`.
 /// Append only: an entry's index is its place, which blobs are named by.
 const TITLE: [Words; 25] = [
@@ -95,8 +111,8 @@ pub(crate) fn prime(device: &ID3D12Device) {
     if crate::host::on_wine() || !nvidia(device) {
         return;
     }
-    let mut roots = Vec::with_capacity(TITLE.len());
-    for w in &TITLE {
+    let mut roots = Vec::with_capacity(seeded().len());
+    for w in seeded() {
         match root_with(device, w) {
             Ok(root) => roots.push(root),
             Err(e) => {
@@ -109,7 +125,7 @@ pub(crate) fn prime(device: &ID3D12Device) {
         }
     }
     tracing::info!(samplers = roots.len(), "static samplers: made first, in a fixed order (NVIDIA)");
-    let _ = MADE.set(Mutex::new(Made { samplers: TITLE.to_vec(), _roots: roots }));
+    let _ = MADE.set(Mutex::new(Made { samplers: seeded().to_vec(), _roots: roots }));
 }
 
 /// What the name of a blob takes besides its root signature: the places of
@@ -156,7 +172,7 @@ fn places_in(
             made.push(w);
             made.len() - 1
         });
-        places.push((place as u32, (TITLE.get(place) != Some(&w)).then(&run)));
+        places.push((place as u32, (seeded().get(place) != Some(&w)).then(&run)));
     }
     encode(&places)
 }
@@ -200,7 +216,9 @@ pub(crate) fn identity() -> &'static [u8] {
         return b"unordered";
     };
     let made = made.lock().unwrap_or_else(|e| e.into_inner());
-    if made.samplers.starts_with(&TITLE) {
+    if crate::aniso16::on() && made.samplers.starts_with(seeded()) {
+        b"title places with aniso16"
+    } else if made.samplers.starts_with(&TITLE) {
         b"title places"
     } else {
         b"this run's places"

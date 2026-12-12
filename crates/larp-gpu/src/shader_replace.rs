@@ -394,7 +394,31 @@ pub(super) fn missing_wide_variants() -> usize {
 /// The replacements' folder: `LARP_SHADER_REPLACE` when set (and not
 /// [`switched_off`]), else the
 /// first that exists of [`candidates`].
+fn pack_name(name: &str) -> Option<&'static str> {
+    ["combined", "larp", "vodka", "ocean", "darner", "gim"].into_iter()
+        .find(|candidate| name.trim().eq_ignore_ascii_case(candidate))
+}
+
+#[test]
+fn shader_pack_names_do_not_accept_paths() {
+    assert_eq!(pack_name("Vodka"), Some("vodka"));
+    assert_eq!(pack_name("../larp"), None);
+    assert_eq!(pack_name("merged"), None);
+}
+
 fn folder() -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("LARP_SHADER_PACK")
+        && let Some(name) = pack_name(&value)
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(root) = exe.parent().and_then(Path::parent)
+    {
+        let dir = root.join("shader-packs").join(name);
+        if dir.join("complete.txt").is_file() {
+            tracing::info!(folder = %dir.display(), "ScaryMerge shader pack");
+            return Ok(dir);
+        }
+        tracing::warn!(name, "shader pack not staged, using the regular shader folder");
+    }
     if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE").as_deref().and_then(named_folder) {
         return Ok(dir);
     }

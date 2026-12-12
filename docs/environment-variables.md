@@ -72,6 +72,16 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_TEXTURE_DETAIL` | `full`, `1 level down`, `2 levels down` (or `0`, `1`, `2`) | `full` (`0`) | Streamed textures one or two levels coarser than the title asks for, at every distance — for a card whose memory fills. |
 | `LARP_HUD_PLACEMENT` | `centered`, `screen edges` | `centered` | Experimental radar placement on native ultrawide output. |
 | `LARP_HUD_SCALE` | `50%`, `75%`, `100%`, `125%`, `150%` | `100%` | Experimental radar size, anchored at the bottom left. |
+| `LARP_XESS_FG` | 0, 2, 3, 4 | 0 | Select Intel XeSS Frame Generation at startup. Overrides other generators and disables Frame Warp. Requires full-size presentation and upscaler inputs. |
+| `LARP_XESS_PATH` | directory | executable directory or xess subdirectory | Location of Intel libxess_fg.dll and libxell.dll. |
+| `LARP_FRAME_WARP` | `off`, `on`, `2` | off | Experimental VODKA late warp. On pauses during frame generation. 2 opts into post-generation correction for direct DLSS-G and separate HUD planes. Requires a compatible NVIDIA runtime, camera and depth. |
+| `LARP_LATEWARP_PATH` | directory | unset | Optional folder containing the NVIDIA nvngx_latewarp.dll runtime. Restart after installing a runtime. |
+| `LARP_FRAME_WARP_MAX_DEG` | 0.5 to 15 | 1.9 | Maximum camera correction angle before smoothing. |
+| `LARP_FRAME_WARP_INPUT_DELAY_MS` | 0 to 50 | 0 | Diagnostic delay in input history sampling. |
+| `LARP_FRAME_WARP_TRACE` | 0 or 1 | 0 | Log camera predictions for diagnosis. |
+| `LARP_ANISO_16` | 0 or 1 | 0 | Increase anisotropic filtering to 16x on existing anisotropic samplers. |
+| `LARP_SHADER_PACK` | combined, larp, vodka, ocean, darner, gim | launcher default | Choose a complete pack in the sibling shader-packs directory. Missing packs fall back to the launcher. |
+| `LARP_PROFILE` | native60 | unset | Use the dedicated native60 settings folder with the same saves. |
 | `LARP_FRAME_GENERATOR` | `dlss`, `fsr`, `mvfg`, `ditto` (or `1`..`4`, in that order) | unset: DLSS where it can generate, else FSR | What generates the frames between the title's (also the `F10` **Frame generator** row; the variable wins over it): NVIDIA DLSS frame generation, AMD FSR's, MVFG (the layer's own, any card) or DittoSR's. A generator named here is not replaced when it fails: frame generation then stays off for the run. |
 | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
 | `LARP_FG_PACE_MADE` | `0` to disable | on | Frame generation paces the shown frames from when the GPU has made the first generated one, not from the title's present. Before, the generated frame reached the screen a generation's GPU time late while the title's own frame kept its slot, so the gaps alternated short and long (judder at an even frame count). `0` restores the old timing. |

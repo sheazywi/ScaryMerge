@@ -127,7 +127,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
             ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
+            ("look.section.latency", &["reflex", "frame_warp", "+sm_xefg"]),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
@@ -135,7 +135,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.sm_performance",
         &[
             ("look.section.sm_cpu_scheduling", &["+sm_preload_threads", "+sm_subrender_workers"]),
-            ("look.section.sm_rasterization", &["+sm_vrs", "+sm_barrier_dedup", "+sm_scoped_copy_barrier"]),
+            ("look.section.sm_rasterization", &["+sm_shader_pack", "+sm_aniso16", "+sm_vrs", "+sm_barrier_dedup", "+sm_scoped_copy_barrier"]),
             ("look.section.sm_shader_cache", &["+sm_pipeline_blobs", "+sm_pipeline_blobs_memory_mb", "+sm_warm_manifest", "+sm_keep_drawn_pipelines"]),
         ],
     ),
@@ -1022,7 +1022,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
         "scaling_mode" => {
             let i = match pick {
                 Some(i) => Some(i),
-                None => opt.title.map(|v| v as usize),
+                None => opt.def.choices.iter().position(|c| c.text == "2/3"),
             };
             i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
                 let (a, b) = c.text.split_once('/')?;
@@ -1905,7 +1905,7 @@ mod tests {
                 std::fs::write(path, ppm).unwrap();
             }
         }
-        assert_eq!(seen.len(), 66);
+        assert_eq!(seen.len(), 68);
         let i = extra::start("sm_tex_block_mb").unwrap();
         if !extra::fixed(i) {
             extra::set(&mut s, i, 2);

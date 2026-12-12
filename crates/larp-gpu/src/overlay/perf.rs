@@ -566,6 +566,14 @@ mod sampler {
                     Tone::Fixed,
                 ));
             }
+            if let Some(fw) = crate::framewarp::overlay_stats() {
+                let value = if fw.missing_dll { "Missing DLL".into() }
+                    else if fw.backend == 0 { "Idle".into() }
+                    else if !fw.trusted { "Calibrating".into() }
+                    else { format!("{:.1} deg / {} us", fw.warp_deg, fw.gpu_us) };
+                rows.push(line("Frame Warp", value, Tone::Value));
+                rows.push(line("Warped", format!("{} / {:.1} ms", fw.warped_frames, fw.age_ms), Tone::Fixed));
+            }
             Panel { columns: COLUMNS, rows }
         }
     }

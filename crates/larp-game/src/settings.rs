@@ -30,9 +30,12 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
+    OwnScale,
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// VODKA late warp, optionally applied after direct frame generation.
+    FrameWarp,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -84,11 +87,13 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
+            Target::OwnScale => Some("2/3"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
+            Target::FrameWarp => Some("off"),
             Target::Reflex => Some("off; on with frame generation"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
@@ -109,8 +114,9 @@ impl Target {
     pub const fn in_block(self) -> bool {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
-            Target::UpscalerScale
+            Target::OwnScale | Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -449,6 +455,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_REFLEX"),
     },
     Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "Experimental. Requires NVIDIA RTX, nvngx_latewarp.dll and DLSS or FSR. On pauses during frame generation. Experimental FG warps direct DLSS-G outputs with separate HUD planes. Streamline uses standard Reflex.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0), c("experimental FG", 2.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP"),
+    },
+    Setting {
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",
@@ -606,20 +622,19 @@ pub const SETTINGS: &[Setting] = &[
         page: Page::Picture,
         label: "Render scale (title's)",
         about: "The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.",
-        // advancedGraphics.scalingMode: frame_render_ratio_by_mode_q.
-        target: field(0x594, Kind::I32),
+        target: Target::OwnScale,
         choices: &[
-            c("1/1", 0.0),
-            c("1/2", 1.0),
-            c("2/3", 2.0),
-            c("3/4", 3.0),
-            c("4/5", 4.0),
-            c("5/6", 5.0),
-            c("7/8", 6.0),
-            c("9/10", 7.0),
-            c("11/12", 8.0),
-            c("14/15", 9.0),
-            c("29/30", 10.0),
+            c("1/2", 0.5),
+            c("2/3", 2.0 / 3.0),
+            c("3/4", 0.75),
+            c("4/5", 0.8),
+            c("5/6", 5.0 / 6.0),
+            c("7/8", 0.875),
+            c("9/10", 0.9),
+            c("11/12", 11.0 / 12.0),
+            c("14/15", 14.0 / 15.0),
+            c("29/30", 29.0 / 30.0),
+            c("1/1", 1.0),
         ],
         when: When::Reset,
         env: None,

@@ -939,8 +939,9 @@ impl HostPipeline {
                     });
                 }
             }
-            places.extend(super::samplers::places(&host.device, &t.static_samplers));
-            for (n, s) in t.static_samplers.iter().enumerate() {
+            let samplers_for_stage = crate::aniso16::static_samplers(&t.static_samplers);
+            places.extend(super::samplers::places(&host.device, &samplers_for_stage));
+            for (n, s) in samplers_for_stage.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),

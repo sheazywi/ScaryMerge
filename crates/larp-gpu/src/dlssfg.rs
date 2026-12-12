@@ -105,7 +105,49 @@ const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
 /// The most frames generated to one of the title's (a 6x rate).
 const MOST_GENERATED: u32 = 5;
 
+/// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
+pub(crate) struct XefgInputs {
+    pub(crate) depth_size: [u32; 2],
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) jitter: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) vectors_jittered: bool,
+    pub(crate) vectors_at_output: bool,
+    pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+}
+
+/// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
+pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
+    let i = held(&SUBMITTED).take()?;
+    let camera = i
+        .camera
+        .as_ref()
+        .and_then(|c| View::of(c, &i))
+        .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    for (size, (width, height, _)) in [i.render, i.vectors_size].into_iter().zip(i.copies.made_for) {
+        if size.contains(&0) || u64::from(size[0]) > width || size[1] > height { return None; }
+    }
+    Some(XefgInputs {
+        depth_size: i.render,
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        jitter: i.jitter,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        vectors_jittered: i.vectors_jittered,
+        vectors_at_output: i.vectors_at_output,
+        camera,
+    })
+}
+
 /// The state our input copies are in between the lists that use them.
+pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 /// The state our pictures (the kept frame and the generated ones) are in
@@ -299,6 +341,14 @@ pub fn ask_generator(which: Option<u32>) {
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
+    if crate::xefg::presents() {
+        let cap = crate::xefg::capped().map(|(asked, max)| format!(" ({asked}x requested, {max}x supported)")).unwrap_or_default();
+        return match crate::xefg::status() {
+            Some((version, shown)) => format!("Intel XeSS {version} {shown}x{cap}"),
+            None => format!("Intel XeSS FG waiting for upscaler inputs{cap}"),
+        };
+    }
+    if crate::xefg::on() { return "XeSS FG unavailable. Check LARP_XESS_PATH.".into(); }
     let asked = asked();
     if asked == 0 {
         return String::new();
@@ -823,6 +873,7 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    consumed: crate::framewarp::ConsumedInput,
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
@@ -927,7 +978,7 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    if !crate::xefg::presents() && generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::framewarp::wants_inputs() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -970,7 +1021,12 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        consumed: crate::framewarp::snapshot_consumed(),
     };
+    if crate::framewarp::active() {
+        let view = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs));
+        crate::framewarp::publish_view(view, inputs.consumed);
+    }
     let key = title_list as usize;
     let mut pending = held(&PENDING);
     // A list may record another upscaler dispatch before it is submitted.
@@ -1080,18 +1136,35 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(crate) to_world: M4,
+    pub(crate) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(crate) to_clip: M4,
+    pub(crate) from_clip: M4,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(crate) fov: f32,
+    pub(crate) aspect: f32,
+}
+
+pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
+    let i = held(&SUBMITTED).take()?;
+    if i.render.contains(&0) || u64::from(i.render[0]) > i.copies.made_for[0].0
+        || i.render[1] > i.copies.made_for[0].1 {
+        return None;
+    }
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i))?;
+    Some(crate::framewarp::WarpFrameInputs {
+        depth: i.copies.depth.clone(),
+        depth_size: i.render,
+        depth_inverted: i.depth_inverted,
+        reset: i.reset,
+        view,
+        consumed: i.consumed,
+    })
 }
 
 impl View {
@@ -1321,6 +1394,8 @@ struct Presenting {
     interval: Duration,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
+    warp_previous: Option<(View, crate::framewarp::ConsumedInput)>,
+    warp: Option<crate::framewarp::WarpFrameInputs>,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -1368,6 +1443,8 @@ impl Presenting {
             last: None,
             interval: Duration::from_micros(33_333),
             earlier: None,
+            warp_previous: None,
+            warp: None,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -1489,6 +1566,17 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // Apply the correction after interpolation. DLSS-G never receives warped history.
+        // Only warp when the UI is separate so it stays in screen space.
+        let warp = self.warp.as_ref().filter(|_| whole && !pictures.over.is_empty()
+            && crate::framewarp::with_fg_active());
+        let generated = match (warp, shown, self.warp_previous) {
+            (Some(w), Shown::Generated(i), Some(prev)) =>
+                w.between(prev, (i + 1) as f64 / (pictures.generated.len() + 1) as f64),
+            _ => None,
+        };
+        let warp = if shown == Shown::Kept { warp.cloned() } else { generated };
+        let mut warped = None;
         let ran = self.run(host, CARD_SHOWN, |list, _| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1504,7 +1592,10 @@ impl Presenting {
             unsafe {
                 if whole {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                    list.CopyResource(&back, source);
+                    warped = warp.as_ref().and_then(|w| crate::framewarp::record_warp(
+                        host, list, source, PICTURE_REST, size, format, w, true,
+                    ));
+                    list.CopyResource(&back, warped.as_ref().unwrap_or(source));
                 }
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1526,6 +1617,7 @@ impl Presenting {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
         }
+        if let Some(depth) = warp { self.retire(Box::new((depth.depth, warped))); }
         if ran {
             self.present();
         }
@@ -2164,6 +2256,8 @@ pub(crate) fn present(
     p.land();
     // What still waits is shown in the window as it was when it was made.
     p.catch_up(host);
+    let prior_warp = p.warp.take();
+    p.warp_previous = prior_warp.as_ref().map(|w| (w.view, w.consumed));
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let now = Instant::now();
@@ -2251,6 +2345,14 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() { hudless } else { None };
+    // Preserve depth for the pacer even if the title submits its next frame first.
+    crate::framewarp::note_planes(!over.is_empty());
+    let warp_depth = if generator == Generator::Dlss && !over.is_empty()
+        && crate::framewarp::with_fg_active() {
+        let (desc, key) = describe(&inputs.copies.depth);
+        prior_warp.map(|w| w.depth).filter(|d| describe(d).1 == key)
+            .or_else(|| texture(&desc, INPUT_REST))
+    } else { None };
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -2261,6 +2363,18 @@ pub(crate) fn present(
         // one does (`crate::barriers::bracket`); our pictures and copies in
         // their states of rest, which they are left in.
         unsafe {
+            if let Some(depth) = &warp_depth {
+                let source = &inputs.copies.depth;
+                list.ResourceBarrier(&[
+                    transition(source, INPUT_REST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    transition(depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
+                ]);
+                list.CopyResource(depth, source);
+                list.ResourceBarrier(&[
+                    transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, INPUT_REST),
+                    transition(depth, D3D12_RESOURCE_STATE_COPY_DEST, INPUT_REST),
+                ]);
+            }
             let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
             for plane in over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
@@ -2398,7 +2512,7 @@ pub(crate) fn present(
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), warp_depth.clone())));
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
@@ -2448,6 +2562,11 @@ pub(crate) fn present(
         p.show(host, Shown::Kept);
         return true;
     }
+    if reset { p.warp_previous = None; }
+    p.warp = warp_depth.map(|depth| crate::framewarp::WarpFrameInputs {
+        depth, depth_size: inputs.render, depth_inverted: inputs.depth_inverted,
+        reset, view, consumed: inputs.consumed,
+    });
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
@@ -2480,6 +2599,8 @@ pub(crate) fn before_resize() {
     p.anew = true;
     p.earlier = None;
     p.wait();
+    p.warp = None;
+    p.warp_previous = None;
 }
 
 /// Whether the steps between shown pictures start when the card has made

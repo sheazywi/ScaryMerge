@@ -2,7 +2,7 @@
 
 ScaryMerge combines selected features from seven LARP-related projects. See
 [merge notes](MERGE-NOTES.md) for source revisions, limitations and local build steps.
-Press F10 to configure the build. The optional Native60 profile targets 60 rendered
+Press F10 to configure the build. The experimental Reflex build adds Frame Warp and selectable shader packs. See [runtime requirements](MERGE-NOTES.md#experimental-reflex-build). The optional Native60 profile targets 60 rendered
 frames per second at 1280×720 with frame generation disabled. Results vary by scene.
 
 ## Upstream LarpCity (`larp`)

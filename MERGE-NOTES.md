@@ -23,18 +23,69 @@ refs under `refs/scary/` pin the inspected heads. The table lists the ports.
 | Source | Revision | Changes |
 |---|---|---|
 | [LARP](https://github.com/larpcity/larp) | a0e6829d | Core and PE updates, BCpack, loader fixes, input prompts, shader caching and 16-bit shader compilation |
-| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) | 5e3f1999 | Paged descriptor views, bitsets and spare page reclamation |
-| [VODKA](https://github.com/skuza-oss/vodka) | b4193766 | Native DLAA, tile scaling, CPU fence path, streaming texture blocks and shaders |
+| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) | 5e3f1999 | Paged descriptor views, bitsets, spare page reclamation, native temporal render scaling and optional 16x anisotropy |
+| [VODKA](https://github.com/skuza-oss/vodka) | b4193766 | Experimental Frame Warp, Intel XeSS FG, native DLAA, tile scaling, CPU fence path, streaming texture blocks and shaders |
 | [Darner](https://git.gtahub.st/TrustNo1/Darner) | c956dc34 | Water tile readiness, lane pairs and automatic subrender worker selection |
 | [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) | a72b841e | Optional DXGI plug-in with F10 activation and settings. Legacy automatic EXE restoration removed |
 | [OceanDrive](https://oceanport.site/SpaYco/OceanDrive) | def49848 | Metadata cache, PIX labels and additional shaders |
 | [GimzzyLarp](https://git.gtahub.st/gimzzy/GimzzyLarp) | 01734681 | GI, reflections, vignette, flare, hair shadows and buffer view slack |
 
-The forks have conflicting implementations of the same shader translations and
-different runtime interfaces. The build keeps a single implementation per shader
-and retains the ScaryMerge launcher model. Alternate shader translators, VODKA
-Frame Warp and separate fork launchers remain outside this integration. FPS and
-headset compatibility require in-game testing.
+### Experimental Reflex build
+
+Use `run/play-reflex.bat` for this build. It shares the normal game saves and
+settings, uses a separate executable and writes `logs/reflex-last.log`.
+Its default replacement shaders come from the installed original pack. This
+choice follows a 720p test where the combined replacements showed a visible
+horizontal break and the original pack produced clean captures. The specific
+shader responsible has not been isolated. The later temporal scale correction
+and VR behavior have not been verified in gameplay.
+
+In F10, open Frames and find Reflex 2 Frame Warp under Latency. It starts off.
+The experimental implementation adapts VODKA's NGX integration. A compatible
+NVIDIA GPU, a working NGX runtime including `nvngx_latewarp.dll`, and external
+upscaling with camera and depth inputs are necessary. Runtime files are not
+included. The DLL can be placed in the launcher's dlss directory or discovered
+through `LARP_LATEWARP_PATH` before startup. Missing dependencies leave the
+original presentation path intact.
+
+* **On** uses late camera motion without frame generation.
+* **Experimental FG** also tries post-generation correction on the direct
+  DLSS-G path. It estimates intermediate camera and input samples, preserves
+  depth for the paced frames and composites separate HUD planes afterwards.
+  Streamline, unsupported generators, missing separate planes or a stretched
+  output skip the combined path. Generated frames use an approximation of
+  depth from the latest rendered frame. Artifacts and latency are unmeasured.
+* **Off** keeps Frame Warp disabled. Standard Reflex remains available.
+
+[NVIDIA's compatibility statement](https://www.nvidia.com/en-us/geforce/news/reflex-2-frame-warp-available-now-in-the-finals/)
+excludes DLSS Frame Generation. The [ReShade reference](https://github.com/chasmlol/reflex2-framewarp-reshade)
+uses custom camera and HUD integration for a different game. The ScaryMerge
+experimental path is unverified on hardware with the runtime installed.
+
+### Intel XeSS Frame Generation
+
+F10 > Frames > Latency offers a separate VODKA XeSS FG mode. Restart to
+select the Intel swap chain. Set LARP_XESS_PATH to a directory containing
+libxess_fg.dll and libxell.dll. Use DLSS or FSR upscaling with a full-size
+output. While selected, XeSS FG takes priority over Streamline, the built-in
+generators and Frame Warp. If unavailable, the build presents real frames.
+Intel XeLL takes over latency control when the Intel swap chain is active.
+This backend has not been tested in gameplay.
+
+### Replacement shader variants
+
+After building the regular release, compile the five alternative packs with
+`python scripts/scary-shaders.py ../scary-variants --variants` then run
+`./scripts/stage-reflex.ps1` with the existing play-scary.bat and bin folders.
+The script needs fresh destination names. Select a shader pack in Performance
+and restart. The two other sources supply no independent replacement set.
+Each pack retains its own headers, shader programs and binding files. The
+original combined pack remains selectable. Each change can require compilation.
+
+The alternative packs cover HLSL replacements only. Rust translators, launcher
+front ends, vendor backends and fork-specific engine subsystems that target
+incompatible APIs are still only partially integrated. The checkout retains
+ScaryMerge's own launcher and translation pipeline.
 
 ### Using F10
 
@@ -42,7 +93,7 @@ Start `run/play-scary.bat`. The launcher shares the Steam profile and saves in
 `run/data`, uses `run/cache-scary` and writes `run/logs/scary-last.log`.
 Keep using the existing VR launcher for VR. The fullscreen menu is the default
 unless the profile explicitly chose classic. New controls use English text in
-all locales. The eight new tabs contain 66 options. Environment settings from a
+all locales. The eight new tabs contain 68 options. Environment settings from a
 launcher take priority. Restart after changing startup options.
 
 Ultrawide adjustments default to off. To use automatic sizing, select Default
