@@ -6652,6 +6652,80 @@ impl State {
         }
     }
 
+    /// The reflections' two spatial filters (sr_tracing, 63381c32 and
+    /// ff6fdf23) take the tiles their tiling (2cc4c197,
+    /// CS_Tiling_Generate_Opaque) lists, one group a tile at half
+    /// resolution and four (8 x 8 pixels each of a 16 x 16 tile) when the
+    /// reflections are traced at full resolution (their constants' width
+    /// equal to the frame's: the title's at global illumination high and
+    /// ultra). The tiling counts both: one group a tile in the records at
+    /// bytes 0 and 32 of its argument buffer (one per material class), four
+    /// in those at 64 and 96 (its clear makes all four records, y and z 1).
+    /// The title dispatches the filters from the first two at either
+    /// resolution, so at full resolution they ran a quarter of the list:
+    /// its first tiles, the top of the picture, filtered and the rest left
+    /// with what the screen-probe resolve wrote there (the cars' broken
+    /// reflections). The bytes to move the record by: 64 when the filter's
+    /// traced reflection (s1+64) is as wide as what it writes (s1+72), the
+    /// filter's own test of full resolution; else 0.
+    fn sr_filter_shift(&self, p: &HostPipeline) -> u64 {
+        const FILTERS: [&str; 2] = ["63381c3250b287fa", "ff6fdf23ce0b9048"];
+        let Some(stage) = p.stages.first() else { return 0 };
+        if !FILTERS.iter().any(|h| stage.shader.hash.eq_ignore_ascii_case(h)) {
+            return 0;
+        }
+        let t = stage.translated();
+        let width = |offset: u32| -> Option<u64> {
+            let u = t.used.iter().find(|u| u.root == RootType::Table && u.slot == 1 && u.table_offset_dwords == offset)?;
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(u.slot)) else {
+                return None;
+            };
+            match crate::descriptor::view(table + u64::from(offset) * 4)? {
+                View::Shader(r, _) | View::Unordered(r, ..) => crate::resource::texture_width(r as This),
+                _ => None,
+            }
+        };
+        match (width(64), width(72)) {
+            (Some(traced), Some(written)) if traced == written => {
+                once!("reflections: traced at full resolution, spatial filters moved to the four-groups-a-tile record");
+                64
+            }
+            _ => 0,
+        }
+    }
+
+    /// The water reflections' temporal resolve (`CS_TemporalResolve2_Water`) takes the water
+    /// tiling's two records: four groups a tile at full resolution, one a tile at half. The
+    /// title dispatches it from the half-resolution record at either resolution, so at global
+    /// illumination ultra (which traces the water at the frame's size) it ran no group and the
+    /// water had no reflection. 64 bytes back where its traced reflection is as wide as what it
+    /// writes, which is its own test of full resolution. (Nerr 5.2, from phys1ks.)
+    fn sr_water_resolve_back(&self, p: &HostPipeline) -> u64 {
+        const RESOLVE: &str = "9a33a94e28209a2f";
+        let Some(stage) = p.stages.first() else { return 0 };
+        if !stage.shader.hash.eq_ignore_ascii_case(RESOLVE) {
+            return 0;
+        }
+        let t = stage.translated();
+        let width = |offset: u32| -> Option<u64> {
+            let u = t.used.iter().find(|u| u.root == RootType::Table && u.slot == 1 && u.table_offset_dwords == offset)?;
+            let Some(Root::Table(table)) = self.roots_ref(true).get(usize::from(u.slot)) else {
+                return None;
+            };
+            match crate::descriptor::view(table + u64::from(offset) * 4)? {
+                View::Shader(r, _) | View::Unordered(r, ..) => crate::resource::texture_width(r as This),
+                _ => None,
+            }
+        };
+        match (width(104), width(128)) {
+            (Some(traced), Some(written)) if traced == written => {
+                once!("water reflections: the temporal resolve at full resolution dispatched from its full-resolution record");
+                64
+            }
+            _ => 0,
+        }
+    }
+
     /// What a draw's shaders read, one line per used resource (diagnostics
     /// builds).
     #[cfg(feature = "diagnostics")]
@@ -7152,6 +7226,15 @@ impl State {
             ));
             return false;
         }
+        let arguments = if kind == DISPATCH && max == 1 && count.is_none() {
+            let Some(at) = arguments.checked_add(self.sr_filter_shift(p))
+                .and_then(|at| at.checked_sub(self.sr_water_resolve_back(p))) else {
+                return false;
+            };
+            at
+        } else {
+            arguments
+        };
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
             why("arguments outside title buffers");

@@ -19,6 +19,8 @@ pub(super) enum Store {
     Menu,
     /// `controls.ini`, by its key.
     Controls,
+    /// Configuration beside the optional VI-Ultrawide DLL.
+    Wide,
 }
 
 /// A row the layer takes at its next start.
@@ -60,7 +62,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "prompts",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
+        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("nintendo", "Nintendo"), ("keys", "look.prompts.keys")],
         first: Some("LARP_PROMPTS"),
     },
     Start {
@@ -192,7 +194,138 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: None,
     },
+    Start { key: "sm_preload_threads", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("max", "max"), ("2", "2"), ("4", "4"), ("8", "8"), ("12", "12"), ("16", "16"), ("24", "24"), ("32", "32")], first: Some("LARP_PRELOAD_THREADS") },
+    Start { key: "sm_subrender_workers", store: Store::Menu, values: &[("default", "menu.value.default"), ("auto", "menu.choice.auto"), ("6", "6"), ("8", "8"), ("10", "10"), ("12", "12")], first: Some("LARP_SUBRENDER_WORKERS") },
+    Start { key: "sm_vrs", store: Store::Menu, values: OFF_ON, first: Some("LARP_VRS") },
+    Start { key: "sm_barrier_dedup", store: Store::Menu, values: OFF_ON, first: Some("LARP_BARRIER_DEDUP") },
+    Start { key: "sm_scoped_copy_barrier", store: Store::Menu, values: OFF_ON, first: Some("LARP_SCOPED_COPY_BARRIER") },
+    Start { key: "sm_pipeline_blobs", store: Store::Menu, values: ON_OFF, first: Some("LARP_PIPELINE_BLOBS") },
+    Start { key: "sm_pipeline_blobs_memory_mb", store: Store::Menu, values: &[("default", "menu.value.default"), ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024")], first: Some("LARP_PIPELINE_BLOBS_MEMORY_MB") },
+    Start { key: "sm_warm_manifest", store: Store::Menu, values: &[("on", "Enabled"), ("verify", "Verify"), ("0", "Disabled")], first: Some("LARP_WARM_MANIFEST") },
+    Start { key: "sm_keep_drawn_pipelines", store: Store::Menu, values: ON_OFF, first: Some("LARP_KEEP_DRAWN_PIPELINES") },
+    Start { key: "sm_gi_ultra_fix", store: Store::Menu, values: ON_OFF, first: Some("LARP_GI_ULTRA_FIX") },
+    Start { key: "sm_hair_tile_shadows", store: Store::Menu, values: ON_OFF, first: Some("LARP_HAIR_TILE_SHADOWS") },
+    Start { key: "sm_view_slack", store: Store::Menu, values: ON_OFF, first: Some("LARP_VIEW_SLACK") },
+    Start { key: "sm_no_aim_vignette", store: Store::Menu, values: OFF_ON, first: Some("LARP_NO_AIM_VIGNETTE") },
+    Start { key: "sm_no_lens_flare", store: Store::Menu, values: OFF_ON, first: Some("LARP_NO_LENS_FLARE") },
+    Start { key: "sm_bypass_game_taa", store: Store::Menu, values: OFF_ON, first: Some("LARP_BYPASS_GAME_TAA") },
+    Start { key: "sm_rt_struct_cache", store: Store::Menu, values: &[("off", "Disabled"), ("report", "Report"), ("verify", "Verify"), ("1", "Reuse")], first: Some("LARP_RT_STRUCT_CACHE") },
+    Start { key: "sm_rt_struct_cache_mb", store: Store::Menu, values: &[("64", "64"), ("16", "16"), ("32", "32"), ("128", "128"), ("256", "256")], first: Some("LARP_RT_STRUCT_CACHE_MB") },
+    Start { key: "sm_rt_struct_cache_secs", store: Store::Menu, values: &[("30", "30"), ("5", "5"), ("10", "10"), ("15", "15"), ("60", "60"), ("120", "120")], first: Some("LARP_RT_STRUCT_CACHE_SECS") },
+    Start { key: "sm_native_dlaa", store: Store::Menu, values: ON_OFF, first: Some("LARP_NATIVE_DLAA") },
+    Start { key: "sm_dlss_preset", store: Store::Menu, values: &[("M", "M"), ("0", "Driver"), ("A", "A"), ("B", "B"), ("C", "C"), ("D", "D"), ("E", "E"), ("F", "F"), ("G", "G"), ("H", "H"), ("I", "I"), ("J", "J"), ("K", "K"), ("L", "L"), ("N", "N"), ("O", "O")], first: Some("LARP_DLSS_PRESET") },
+    Start { key: "sm_dlss_rr_preset", store: Store::Menu, values: &[("default", "menu.value.default"), ("d", "D"), ("e", "E"), ("f", "F")], first: Some("LARP_DLSS_RR_PRESET") },
+    Start { key: "sm_dlss_crop_padding", store: Store::Menu, values: OFF_ON, first: Some("LARP_DLSS_CROP_PADDING") },
+    Start { key: "sm_dlss_jitter", store: Store::Menu, values: &[("default", "menu.value.default"), ("negate", "Reverse")], first: Some("LARP_DLSS_JITTER") },
+    Start { key: "sm_sharpen_mode", store: Store::Menu, values: &[("nis", "NVIDIA NIS"), ("cas", "AMD CAS")], first: Some("LARP_SHARPEN_MODE") },
+    Start { key: "sm_fsr_version", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("3", "3"), ("3.1", "3.1"), ("4", "4")], first: Some("LARP_FSR_VERSION") },
+    Start { key: "sm_fsr_auto_exposure", store: Store::Menu, values: ON_OFF, first: Some("LARP_FSR_AUTO_EXPOSURE") },
+    Start { key: "sm_fsr_pre_exposure", store: Store::Menu, values: &[("default", "menu.value.default"), ("0.25", "0.25"), ("0.5", "0.5"), ("1", "1"), ("2", "2"), ("4", "4")], first: Some("LARP_FSR_PRE_EXPOSURE") },
+    Start { key: "sm_fg_hudless", store: Store::Menu, values: ON_OFF, first: Some("LARP_FG_HUDLESS") },
+    Start { key: "sm_tex_block_mb", store: Store::Menu, values: &[("64", "64 MiB"), ("auto", "Auto"), ("streaming", "VODKA streaming"), ("16", "16 MiB"), ("32", "32 MiB"), ("128", "128 MiB"), ("256", "256 MiB")], first: Some("LARP_TEX_BLOCK_MB") },
+    Start { key: "sm_card_reserve_mb", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("768", "768"), ("1024", "1024"), ("2048", "2048")], first: Some("LARP_CARD_RESERVE_MB") },
+    Start { key: "sm_kept_mips_mb", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("0", "0"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")], first: Some("LARP_KEPT_MIPS_MB") },
+    Start { key: "sm_alias_residency", store: Store::Menu, values: &[("default", "menu.value.default"), ("high", "high")], first: Some("LARP_ALIAS_RESIDENCY") },
+    Start { key: "sm_alias_share", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("0", "Disabled"), ("1", "Enabled")], first: Some("LARP_ALIAS_SHARE") },
+    Start { key: "sm_views_table_trim", store: Store::Menu, values: ON_OFF, first: Some("LARP_VIEWS_TABLE_TRIM") },
+    Start { key: "sm_views_table_keep", store: Store::Menu, values: &[("16384", "16384"), ("0", "0"), ("4096", "4096"), ("8192", "8192"), ("32768", "32768"), ("65536", "65536")], first: Some("LARP_VIEWS_TABLE_KEEP") },
+    Start { key: "sm_views_table_spare", store: Store::Menu, values: &[("4", "4"), ("0", "0"), ("1", "1"), ("2", "2"), ("8", "8"), ("16", "16"), ("32", "32")], first: Some("LARP_VIEWS_TABLE_SPARE") },
+    Start { key: "sm_layout_cache", store: Store::Menu, values: ON_OFF, first: Some("LARP_LAYOUT_CACHE") },
+    Start { key: "sm_texture_at_cache", store: Store::Menu, values: OFF_ON, first: Some("LARP_TEXTURE_AT_CACHE") },
+    Start { key: "sm_mem_watch", store: Store::Menu, values: ON_OFF, first: Some("LARP_MEM_WATCH") },
+    Start { key: "sm_mem_trim_pct", store: Store::Menu, values: &[("0", "Disabled"), ("80", "80%"), ("85", "85%"), ("90", "90%"), ("95", "95%"), ("100", "100%")], first: Some("LARP_MEM_TRIM_PCT") },
+    Start { key: "sm_driver_cache_trim", store: Store::Menu, values: &[("default", "menu.value.default"), ("0", "Disabled"), ("15", "15 s"), ("30", "30 s"), ("60", "60 s"), ("120", "120 s")], first: Some("LARP_DRIVER_CACHE_TRIM") },
+    Start { key: "sm_dstorage_workers", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("1", "1"), ("2", "2"), ("4", "4"), ("6", "6"), ("8", "8"), ("12", "12"), ("16", "16")], first: Some("LARP_DSTORAGE_WORKERS") },
+    Start { key: "sm_dstorage_order", store: Store::Menu, values: &[("oldest", "Oldest first"), ("fair", "Fair share")], first: Some("LARP_DSTORAGE_ORDER") },
+    Start { key: "sm_dstorage_staging_mb", store: Store::Menu, values: &[("default", "menu.value.default"), ("16", "16"), ("32", "32"), ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512")], first: Some("LARP_DSTORAGE_STAGING_MB") },
+    Start { key: "sm_inflate", store: Store::Menu, values: &[("default", "Rust zlib"), ("fast", "libdeflate")], first: Some("LARP_INFLATE") },
+    Start { key: "sm_dstorage_cache_gb", store: Store::Menu, values: &[("default", "menu.value.default"), ("0", "Read only"), ("2", "2 GiB"), ("4", "4 GiB"), ("8", "8 GiB"), ("16", "16 GiB"), ("32", "32 GiB")], first: Some("LARP_DSTORAGE_CACHE_GB") },
+    Start { key: "sm_dstorage_hit_direct", store: Store::Menu, values: ON_OFF, first: Some("LARP_DSTORAGE_HIT_DIRECT") },
+    Start { key: "sm_dstorage_same", store: Store::Menu, values: OFF_ON, first: Some("LARP_DSTORAGE_SAME") },
+    Start { key: "sm_audio_gain", store: Store::Menu, values: &[("1", "100%"), ("0.25", "25%"), ("0.5", "50%"), ("0.75", "75%"), ("1.25", "125%"), ("1.5", "150%"), ("2", "200%")], first: Some("LARP_AUDIO_GAIN") },
+    Start { key: "sm_audio_buffer_ms", store: Store::Menu, values: &[("default", "menu.value.default"), ("20", "20 ms"), ("40", "40 ms"), ("60", "60 ms"), ("80", "80 ms"), ("100", "100 ms"), ("150", "150 ms"), ("200", "200 ms")], first: Some("LARP_AUDIO_DEVICE_MS") },
+    Start { key: "sm_audio_lock", store: Store::Menu, values: OFF_ON, first: Some("LARP_AUDIO_LOCK") },
+    Start { key: "sm_mouse_camera", store: Store::Menu, values: &[("1", "Direct"), ("0", "Emulated stick")], first: Some("LARP_MOUSE_CAMERA") },
+    Start { key: "sm_map_mouse", store: Store::Menu, values: &[("1", "Cursor"), ("wheel", "Wheel only"), ("0", "Disabled")], first: Some("LARP_MAP_MOUSE") },
+    Start { key: "uw_enabled", store: Store::Wide, values: &[("0", "Disabled"), ("1", "Enabled")], first: None },
+    Start { key: "uw_auto_res", store: Store::Wide, values: &[("true", "Automatic"), ("false", "Disabled")], first: None },
+    Start { key: "uw_borderless_fullscreen", store: Store::Wide, values: &[("false", "Disabled"), ("true", "Fit"), ("stretch", "Stretch")], first: None },
+    Start { key: "uw_loading_art", store: Store::Wide, values: &[("fit", "Fit"), ("fill", "Fill")], first: None },
+    Start { key: "uw_disable_upscaling", store: Store::Wide, values: &[("off", "Unchanged"), ("game", "Game only"), ("full", "Full")], first: None },
+    Start { key: "uw_fov_scale", store: Store::Wide, values: &[("1", "Default"), ("0.8", "0.8"), ("0.9", "0.9"), ("1.1", "1.1"), ("1.2", "1.2"), ("1.3", "1.3"), ("1.4", "1.4"), ("1.5", "1.5"), ("1.75", "1.75"), ("2", "2")], first: None },
+    Start { key: "uw_hud_scale", store: Store::Wide, values: &[("1", "Default"), ("0.8", "0.8"), ("0.9", "0.9"), ("1.1", "1.1"), ("1.2", "1.2"), ("1.3", "1.3"), ("1.5", "1.5"), ("1.75", "1.75"), ("2", "2")], first: None },
+    Start { key: "uw_safezone_min_x", store: Store::Wide, values: &[("0.93", "0.93"), ("0.75", "0.75"), ("0.67", "0.67"), ("0.5", "0.5"), ("0.33", "0.33"), ("0.25", "0.25"), ("0.1", "0.1")], first: None },
+    Start { key: "uw_safezone_min_y", store: Store::Wide, values: &[("0.93", "0.93"), ("0.75", "0.75"), ("0.67", "0.67"), ("0.5", "0.5"), ("0.33", "0.33"), ("0.25", "0.25"), ("0.1", "0.1")], first: None },
+    Start { key: "sm_pix_markers", store: Store::Menu, values: OFF_ON, first: Some("LARP_PIX_MARKERS") },
+    Start { key: "sm_card_times", store: Store::Menu, values: OFF_ON, first: Some("LARP_CARD_TIMES") },
+    Start { key: "sm_memory_line", store: Store::Menu, values: OFF_ON, first: Some("LARP_MEMORY_LINE") },
+    Start { key: "sm_dlss_log", store: Store::Menu, values: OFF_ON, first: Some("LARP_DLSS_LOG") },
 ];
+
+/// Resolve only declared values. Never turn arbitrary INI keys into environment variables.
+pub fn build_choices(settings: &std::path::Path) -> Vec<(&'static str, &'static str)> {
+    let values = super::menu_values(settings);
+    STARTS.iter().filter_map(|row| {
+        let var = row.first?;
+        let choice = values.get(row.key)?;
+        build_choice(row, choice, std::env::var_os(var).is_some()).map(|v| (var, v))
+    }).collect()
+}
+
+fn build_choice(row: &Start, raw: &str, overridden: bool) -> Option<&'static str> {
+    if overridden || !row.key.starts_with("sm_") {
+        return None;
+    }
+    // Resetting a row restores the original runtime policy, including hardware detection.
+    row.values.iter().skip(1).find(|(v, _)| v.eq_ignore_ascii_case(raw)).map(|v| v.0)
+}
+
+fn wide_path() -> std::io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("uw-options.ini"))
+}
+
+fn wide_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.split(['/', ';', '#']).next()?.split_once('=')?;
+        k.trim().eq_ignore_ascii_case(key).then(|| v.trim().to_ascii_lowercase())
+    })
+}
+
+fn wide_set(path: &std::path::Path, key: &str, value: &str) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut found = false;
+    let mut lines: Vec<_> = text.lines().map(|line| {
+        if wide_value(line, key).is_some() {
+            found = true;
+            let comment = line.find(['/', ';', '#']).map(|i| &line[i..]).unwrap_or("");
+            format!("{key} = {value} {comment}").trim_end().to_owned()
+        } else {
+            line.to_owned()
+        }
+    }).collect();
+    if !found {
+        lines.push(format!("{key} = {value}"));
+    }
+    super::save(path, &(lines.join("\r\n") + "\r\n"))
+}
+
+pub(super) fn wide_installed() -> bool {
+    wide_path().is_ok_and(|path| path.with_file_name("dxgi.dll").is_file())
+}
+
+pub(super) fn pending(i: usize, selected: usize) -> bool {
+    let row = &STARTS[i];
+    if !row.key.starts_with("sm_") || fixed(i) {
+        return false;
+    }
+    let running = row.first.and_then(|var| std::env::var(var).ok());
+    let wanted = (selected != 0).then_some(row.values[selected].0);
+    running.as_deref() != wanted
+}
 
 pub(super) fn start(key: &str) -> Option<usize> {
     STARTS.iter().position(|s| s.key == key)
@@ -290,9 +423,17 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         // (What shows now: F9 changes it too.)
         return larp_gpu::overlay::perf::size() as usize;
     }
+    if o.key.starts_with("sm_") && fixed(i)
+        && let Some(value) = o.first.and_then(|var| std::env::var(var).ok())
+        && let Some(at) = o.values.iter().position(|(v, _)| v.eq_ignore_ascii_case(value.trim()))
+    {
+        return at;
+    }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
         Store::Controls => controls_value(o.key),
+        Store::Wide => wide_path().ok().and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| wide_value(&text, &o.key[3..])),
     };
     kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or_else(|| default_of(o))
 }
@@ -332,6 +473,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     }
     match o.store {
         Store::Menu => menu::set_value(s, o.key, (to != default_of(o) && !value.is_empty()).then_some(value)),
+        Store::Wide => {
+            if let Err(error) = wide_path().and_then(|p| wide_set(&p, &o.key[3..], value)) {
+                s.menu.note = Some(format!("Could not save uw-options.ini ({error})"));
+                return;
+            }
+        }
         Store::Controls => {
             if let Err(e) = set_controls_value(o.key, value) {
                 println!("settings       menu: controls.ini not written ({e})");
@@ -736,6 +883,36 @@ mod tests {
         assert_eq!(controls_value_in(text, "invert_y").as_deref(), Some("0"));
         assert_eq!(controls_value_in(text, "wheel_invert").as_deref(), Some("1"));
         assert_eq!(controls_value_in(text, "vehicle_auto_center"), None);
+    }
+
+    #[test]
+    fn build_options_only_set_known_nondefault_values() {
+        for row in STARTS.iter().filter(|row| row.key.starts_with("sm_")) {
+            assert!(row.first.unwrap().starts_with("LARP_"));
+            assert_eq!(build_choice(row, row.values[0].0, false), None);
+            assert_eq!(build_choice(row, "bogus", false), None);
+            for &(value, _) in &row.values[1..] {
+                assert_eq!(build_choice(row, value, false), Some(value));
+                assert_eq!(build_choice(row, value, true), None);
+            }
+        }
+    }
+
+    #[test]
+    fn ultrawide_preserves_user_options_and_comments() {
+        let dir = std::env::temp_dir().join(format!("scary-wide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("uw-options.ini");
+        std::fs::write(&path, "// my monitor\nres_x = 3440\nfov_scale = 1 // my camera\n").unwrap();
+        wide_set(&path, "fov_scale", "1.2").unwrap();
+        wide_set(&path, "hud_scale", "1.5").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// my monitor") && text.contains("// my camera"));
+        assert_eq!(wide_value(&text, "res_x").as_deref(), Some("3440"));
+        assert_eq!(wide_value(&text, "fov_scale").as_deref(), Some("1.2"));
+        assert_eq!(wide_value(&text, "hud_scale").as_deref(), Some("1.5"));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

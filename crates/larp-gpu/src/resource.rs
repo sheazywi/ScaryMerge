@@ -83,7 +83,7 @@ pub(crate) struct HeapDesc {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ResourceDesc {
     dimension: u32,
     alignment: u64,
@@ -159,7 +159,35 @@ pub(crate) fn element(format: u32) -> Option<(u64, u64)> {
 /// A texture's layout in console memory, as the console's layout library
 /// gives it (`larp-hle`'s `xg` serves the same): the description's
 /// layout field is `0x100 | swizzle mode`, 1 linear, 0 the library's pick.
-pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<texture::Texture> {
+pub(crate) fn texture_layout(desc: &ResourceDesc) -> Option<std::sync::Arc<texture::Texture>> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ENABLED.get_or_init(|| larp_core::switch::on_by_default("LARP_LAYOUT_CACHE")) {
+        return texture_layout_uncached(desc).map(std::sync::Arc::new);
+    }
+    // OceanDrive 62b6c512. Cache only metadata, never GPU mappings or contents.
+    type Layout = Option<std::sync::Arc<texture::Texture>>;
+    type Cache = (std::collections::HashMap<ResourceDesc, Layout>, std::collections::VecDeque<ResourceDesc>);
+    thread_local! {
+        static LAYOUTS: std::cell::RefCell<Cache> = std::cell::RefCell::default();
+    }
+    LAYOUTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(layout) = cache.0.get(desc) {
+            return layout.clone();
+        }
+        let layout = texture_layout_uncached(desc).map(std::sync::Arc::new);
+        if cache.0.len() == 64 {
+            let oldest = cache.1.pop_front().unwrap();
+            cache.0.remove(&oldest);
+        }
+        cache.1.push_back(*desc);
+        cache.0.insert(*desc, layout.clone());
+        layout
+    })
+}
+
+#[cfg(windows)]
+fn texture_layout_uncached(desc: &ResourceDesc) -> Option<texture::Texture> {
     use texture::{Dimension, Swizzle, TextureDesc};
     const TEXTURE_1D: u32 = 2;
     const TEXTURE_2D: u32 = 3;
@@ -4359,4 +4387,29 @@ mod resource_desc1_tests {
             assert!(placed_out.is_null());
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn layout_cache_reuses_full_descriptors_and_preserves_live_layouts() {
+    let desc = ResourceDesc {
+        dimension: 3, alignment: 0, width: 256, height: 256, depth_or_array_size: 1,
+        mip_levels: 1, format: 28, sample_count: 1, sample_quality: 0, layout: 0, flags: 0,
+    };
+    let first = texture_layout(&desc).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &texture_layout(&desc).unwrap()));
+    for width in 1..130 {
+        let changed = ResourceDesc { width, ..desc };
+        assert_eq!(texture_layout(&changed).as_deref(), texture_layout_uncached(&changed).as_ref());
+    }
+    assert!(!std::sync::Arc::ptr_eq(&first, &texture_layout(&desc).unwrap()));
+    assert_eq!(*first, texture_layout_uncached(&desc).unwrap());
+}
+
+pub(crate) fn texture_width(this: This) -> Option<u64> {
+    if !is_resource(this) {
+        return None;
+    }
+    let r = resource(this);
+    (r.desc.dimension != BUFFER).then_some(r.desc.width)
 }

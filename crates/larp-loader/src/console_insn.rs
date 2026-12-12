@@ -20,20 +20,24 @@
 //! per instruction address ([`Answers`]). Nothing on the path of every
 //! exception allocates or blocks.
 //!
-//! The busiest ones are replaced in the title's code the first time they
-//! fault, so that they never fault again (ported from DILIH): `monitorx` and
-//! `mwaitx` by a no-op and `pause` (`LARP_PATCH_WAITS=0`: emulated each
-//! time), the zeroing loop by a jump to the same loop with plain stores
-//! (`LARP_PATCH_CLZERO=0`: emulated each time). On DILIH's runs they raised
-//! 25,000 to 28,000 exceptions a second each. A processor that has the
-//! instructions never faults on them, and nothing is replaced there.
+//! The title also waits in spin loops of `monitorx` and `mwaitx`, one
+//! exception per turn of the loop (tens of thousands a second). On a host
+//! without them each one's site in the title's code is patched in place the
+//! first time it faults ([`patch_wait`]), so that the loop runs natively.
 //!
-//! The decoding, the bit-field arithmetic and the loop's arithmetic touch no
-//! Windows interface; the rest is compiled for Windows only.
+//! The decoding, the bit-field arithmetic, the loop's arithmetic and the
+//! patch's bytes touch no Windows interface; the rest is compiled for Windows
+//! only.
+//!
+//! `insertq` with immediates is not emulated past its first execution at a
+//! site: it becomes a call to native code ([`insertq_thunk`]).
+
+mod insertq_thunk;
 
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 #[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, M128A};
 #[cfg(windows)]
@@ -72,6 +76,18 @@ const CLWB_LEN: std::ops::RangeInclusive<u64> = 4..=15;
 const CALLER_READS: u64 = 15;
 /// The emulated count from which every power of two is reported.
 const REPORT_FROM: u64 = 1 << 16;
+/// The switch that turns the in-place patch of `monitorx` and `mwaitx` off,
+/// so that each is emulated at every execution (for comparison).
+const PATCH_WAITS: &str = "LARP_PATCH_WAITS";
+/// The plain encodings of `monitorx` and `mwaitx`, the only ones patched.
+const MONITORX: [u8; 3] = [0x0f, 0x01, 0xfa];
+const MWAITX: [u8; 3] = [0x0f, 0x01, 0xfb];
+/// What a patched `monitorx` becomes: `nop dword [rax]`, which reads nothing.
+const MONITORX_PATCHED: [u8; 3] = [0x0f, 0x1f, 0x00];
+/// What a patched `mwaitx` becomes: `pause`, `nop`.
+const MWAITX_PATCHED: [u8; 3] = [0xf3, 0x90, 0x90];
+/// The wait sites remembered; once they are all taken, no more are patched.
+const SITES: usize = 64;
 
 /// The arithmetic flags in RFLAGS.
 const CF: u32 = 1 << 0;
@@ -118,13 +134,17 @@ enum Op {
         src: usize,
         field: Field,
     },
-    /// Where an instruction faulted, bytes another thread wrote over it
-    /// after this one faulted, so the thread resumes at the same address: a
-    /// short jump over a `clwb` ([`jump_over`]: two bytes, to the end of an
-    /// instruction a `clwb` can be), or what replaces a wait or a zeroing
-    /// loop ([`wait_patch`], [`patch_clzero`]: `nop dword [rax]`, `pause`, a
-    /// `jmp rel32`). None of them faults of itself.
+    /// A short jump where an instruction faulted: another thread put it over
+    /// a `clwb` ([`jump_over`]) after this one faulted on it, so the thread
+    /// resumes at the same address. Only the jump that function writes
+    /// counts: two bytes, to the end of an instruction a `clwb` can be.
     Replaced,
+    /// What [`patch_wait`] writes over a `monitorx` (or, `mwaitx`: true, an
+    /// `mwaitx`) where an instruction faulted: as [`Op::Replaced`], another
+    /// thread patched it after this one faulted on it.
+    Patched {
+        mwaitx: bool,
+    },
 }
 
 /// Where an `extrq` or `insertq` takes its field's length and index from.
@@ -150,10 +170,25 @@ impl Op {
             Op::Clwb { .. } => ("clwb", 1 << 6),
             Op::Extrq { .. } => ("extrq", 1 << 7),
             Op::Insertq { .. } => ("insertq", 1 << 8),
-            Op::Replaced => ("replaced meanwhile", 1 << 9),
+            Op::Replaced => ("replaced clwb", 1 << 9),
+            Op::Patched { .. } => ("patched wait", 1 << 10),
+        }
+    }
+
+    /// The counter of [`KINDS`] its exceptions add to: `clzero`, `monitorx`,
+    /// `mwaitx` (a patched site's counting as its instruction's), the rest.
+    fn tally(self) -> usize {
+        match self {
+            Op::Clzero { .. } | Op::ZeroLoop { .. } => 0,
+            Op::Monitorx | Op::Patched { mwaitx: false } => 1,
+            Op::Mwaitx | Op::Patched { mwaitx: true } => 2,
+            _ => 3,
         }
     }
 }
+
+/// The names of the counters [`Op::tally`] picks, for the log.
+const KINDS: [&str; 4] = ["clzero", "monitorx", "mwaitx", "other"];
 
 /// What the bytes at an address are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,11 +276,125 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
         {
             Some(Op::Replaced)
         }
-        Code::Jmp_rel32_64 | Code::Pause => Some(Op::Replaced),
-        Code::Nop_rm32 if ins.len() == 3 => Some(Op::Replaced),
+        // Neither faults: only a patch made after the fault puts them there.
+        _ if bytes.starts_with(&MONITORX_PATCHED) => Some(Op::Patched { mwaitx: false }),
+        _ if bytes.starts_with(&MWAITX_PATCHED) => Some(Op::Patched { mwaitx: true }),
         _ => None,
     };
     Decoded { op, next, short }
+}
+
+/// What [`patch_wait`] writes over `op`: the instruction's bytes and theirs.
+/// Only the plain 3-byte encodings are patched: the patch checks that the
+/// site holds them ([`splice`]), so a prefixed one is left to be emulated.
+///
+/// `mwaitx` waits for a store to the range `monitorx` armed, for its
+/// optional timer, or for any other event, and may also return at once for
+/// no reason at all; code that uses it checks its condition again after it
+/// returns, in a loop. So a `pause`, which returns at once and tells the
+/// processor this is a spin-wait loop, keeps the loop's meaning: it only
+/// spins instead of sleeping. `monitorx` only arms the range for `mwaitx`,
+/// which no longer looks at it, so it becomes a no-op. Both are what the
+/// emulation already did, without the exception.
+fn wait_patch(op: Op) -> Option<([u8; 3], [u8; 3])> {
+    match op {
+        Op::Monitorx => Some((MONITORX, MONITORX_PATCHED)),
+        Op::Mwaitx => Some((MWAITX, MWAITX_PATCHED)),
+        _ => None,
+    }
+}
+
+/// The naturally aligned span of 8 or 16 bytes that holds a patch, written
+/// with one compare-exchange so that a thread running the code sees the old
+/// bytes or the new, never a mix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    /// The span's address.
+    at: u64,
+    /// 8 or 16.
+    width: usize,
+    /// Where the patch starts in it.
+    offset: usize,
+}
+
+/// The span for `len` bytes at `at`: the aligned 8 bytes that hold them, or
+/// else the aligned 16; None when they cross a 16-byte boundary (no one
+/// compare-exchange covers them). An aligned 16-byte span never crosses a
+/// page.
+fn span(at: u64, len: usize) -> Option<Span> {
+    [8, 16].into_iter().find_map(|width| {
+        let offset = (at % width as u64) as usize;
+        (offset + len <= width).then_some(Span {
+            at: at - offset as u64,
+            width,
+            offset,
+        })
+    })
+}
+
+/// What a span's bytes, `now` (little-endian, in the low `width` bytes),
+/// say of the patch from `old` to `new` at `offset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Splice {
+    /// The old bytes are there: the span with the new ones in their place.
+    Write(u128),
+    /// The new bytes are already there.
+    Done,
+    /// Neither: the code is not what was decoded.
+    Changed,
+}
+
+fn splice(now: u128, offset: usize, old: &[u8], new: &[u8]) -> Splice {
+    let mut bytes = now.to_le_bytes();
+    let Some(here) = bytes.get_mut(offset..offset + new.len()) else {
+        return Splice::Changed;
+    };
+    if here == new {
+        Splice::Done
+    } else if here == old {
+        here.copy_from_slice(new);
+        Splice::Write(u128::from_le_bytes(bytes))
+    } else {
+        Splice::Changed
+    }
+}
+
+/// The wait sites [`patch_wait`] has tried, each with whether it was
+/// patched; a site is tried once. Lock-free: each slot holds a site's
+/// address shifted left by one, its low bit set when it was patched, or 0.
+struct Sites {
+    slots: [AtomicU64; SITES],
+}
+
+impl Sites {
+    const fn new() -> Sites {
+        Sites {
+            slots: [const { AtomicU64::new(0) }; SITES],
+        }
+    }
+
+    /// Whether the site at `at` was patched; None when it was never tried.
+    fn find(&self, at: u64) -> Option<bool> {
+        self.slots
+            .iter()
+            .map(|s| s.load(Relaxed))
+            .take_while(|&v| v != 0)
+            .find(|v| v >> 1 == at)
+            .map(|v| v & 1 == 1)
+    }
+
+    /// Remembers how the site at `at` went; false when every slot is taken.
+    fn put(&self, at: u64, patched: bool) -> bool {
+        let value = at << 1 | u64::from(patched);
+        self.slots
+            .iter()
+            .any(|s| s.compare_exchange(0, value, Relaxed, Relaxed).is_ok())
+    }
+
+    /// Whether no slot is left.
+    fn full(&self) -> bool {
+        self.slots.last().is_some_and(|s| s.load(Relaxed) != 0)
+    }
 }
 
 /// What follows a `clzero`.
@@ -489,23 +638,84 @@ impl Answers {
 thread_local! {
     static REGIONS: std::cell::Cell<Regions> = const { std::cell::Cell::new(Regions::EMPTY) };
     static ANSWERS: std::cell::Cell<Answers> = const { std::cell::Cell::new(Answers::EMPTY) };
+    /// The last run of resident, writable pages [`resident_writable_end`]
+    /// found (start, end, answers left as a region's [`REGION_USES`]).
+    /// Kept apart from [`REGIONS`]: a run is at most [`RESIDENT_ASK`] pages,
+    /// and a large zeroing loop walks many of them, which would push the
+    /// thread's whole regions out.
+    static RUN: std::cell::Cell<(u64, u64, u32)> = const { std::cell::Cell::new((0, 0, 0)) };
 }
 
 /// Exceptions handled (diagnostics).
 #[cfg(windows)]
 static EMULATED: AtomicU64 = AtomicU64::new(0);
+/// Exceptions handled, by [`Op::tally`] (diagnostics).
+#[cfg(windows)]
+static BY_KIND: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
+/// `monitorx` and `mwaitx` are patched where they fault ([`configure`]).
+#[cfg(windows)]
+static PATCHING: AtomicBool = AtomicBool::new(false);
+/// The wait sites tried ([`patch_wait`]).
+#[cfg(windows)]
+static WAIT_SITES: Sites = Sites::new();
+/// Wait sites patched, and left to be emulated (diagnostics).
+#[cfg(windows)]
+static SITES_PATCHED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static SITES_REFUSED: AtomicU64 = AtomicU64::new(0);
+/// Wait exceptions at a site never tried because every one of the [`SITES`]
+/// was taken: each is emulated, as without the patch (diagnostics; the first
+/// is logged as a warning, so that a partial patch shows).
+#[cfg(windows)]
+static SITES_FULL: AtomicU64 = AtomicU64::new(0);
 /// Questions to Windows about memory (diagnostics).
 #[cfg(windows)]
 static QUERIES: AtomicU64 = AtomicU64::new(0);
+/// `QueryWorkingSetEx` answers that gave a resident writable run, so no
+/// `VirtualQuery` was asked (diagnostics).
+#[cfg(windows)]
+static RESIDENT_ANSWERS: AtomicU64 = AtomicU64::new(0);
+/// `QueryWorkingSetEx` answers that did not, so `writable_end` went on to
+/// `VirtualQuery` (diagnostics).
+#[cfg(windows)]
+static RESIDENT_MISSES: AtomicU64 = AtomicU64::new(0);
 /// Bytes the zeroing loops zeroed (diagnostics).
 #[cfg(windows)]
 static ZEROED: AtomicU64 = AtomicU64::new(0);
 /// The kinds of [`Op`] logged once, by [`Op::kind`]'s bits.
 #[cfg(windows)]
 static LOGGED: AtomicU32 = AtomicU32::new(0);
-/// A thread is replacing a `clwb` (see [`jump_over`]).
+/// A thread is replacing a `clwb` (see [`jump_over`]), patching a wait
+/// ([`patch_wait`]) or replacing an `insertq` ([`insertq_thunk`]).
 #[cfg(windows)]
 static REPLACING: AtomicBool = AtomicBool::new(false);
+
+/// Decides, once and before any title code runs, whether `monitorx` and
+/// `mwaitx` are patched where they fault: when the host lacks them (on one
+/// that has them they never fault) and [`PATCH_WAITS`] is not off.
+#[cfg(windows)]
+pub(crate) fn configure() {
+    insertq_thunk::configure();
+    use std::arch::x86_64::__cpuid;
+    // CPUID 8000_0001h ECX bit 29: MONITORX and MWAITX; the extended leaf is
+    // read only when the processor says it has it.
+    let has_monitorx =
+        __cpuid(0x8000_0000).eax >= 0x8000_0001 && __cpuid(0x8000_0001).ecx & 1 << 29 != 0;
+    if has_monitorx {
+        return;
+    }
+    let on = std::env::var_os(PATCH_WAITS).is_none() || larp_core::switch::on(PATCH_WAITS);
+    PATCHING.store(on, Relaxed);
+    if on {
+        tracing::info!(
+            "console instructions: monitorx/mwaitx patched in place where they fault ({PATCH_WAITS}=0 emulates them each time)"
+        );
+    } else {
+        tracing::info!(
+            "console instructions: monitorx/mwaitx emulated each time ({PATCH_WAITS}=0)"
+        );
+    }
+}
 
 /// Does the work of the instruction at `ctx.Rip` if it is one the console's
 /// processor has and this one may lack. Returns -1
@@ -530,10 +740,21 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
         unsafe { std::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), WINDOW) };
         decoded = classify(&bytes, rip);
     }
-    let Some(op) = decoded.op else { return 0 };
-    let len = (decoded.next.wrapping_sub(rip) as usize).min(WINDOW);
+    let Some(op) = decoded.op else {
+        // Bytes read while another thread patched them may be a mix of old
+        // and new: resume at the same address, to fault again on the old
+        // instruction or run the new one.
+        let replacing = REPLACING.load(std::sync::atomic::Ordering::Acquire);
+        // The site is remembered before `REPLACING` clears, so a patch that
+        // finished after the bytes were read still shows here.
+        if retry_undecoded(PATCHING.load(Relaxed), replacing, WAIT_SITES.find(rip)) {
+            return -1;
+        }
+        // An `insertq` this thread faulted on became a call meanwhile: run it.
+        return if insertq_thunk::resumes(rip) { -1 } else { 0 };
+    };
     // SAFETY: forwarded from the caller.
-    if !unsafe { apply(ctx, op, decoded.next, bytes.get(..len).unwrap_or(&[])) } {
+    if !unsafe { apply(ctx, op, decoded.next) } {
         return 0;
     }
     let (name, bit) = op.kind();
@@ -543,27 +764,45 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             "console instruction: emulating {name}"
         );
     }
+    if let Some(kind) = BY_KIND.get(op.tally()) {
+        kind.fetch_add(1, Relaxed);
+    }
     let count = EMULATED.fetch_add(1, Relaxed) + 1;
     if count >= REPORT_FROM && count.is_power_of_two() {
+        let kind = |i: usize| BY_KIND.get(i).map_or(0, |k| k.load(Relaxed));
         tracing::debug!(
             emulated = count,
+            clzero = kind(0),
+            monitorx = kind(1),
+            mwaitx = kind(2),
+            other = kind(3),
+            wait_sites_patched = SITES_PATCHED.load(Relaxed),
+            wait_sites_refused = SITES_REFUSED.load(Relaxed),
+            wait_sites_full = SITES_FULL.load(Relaxed),
             memory_queries = QUERIES.load(Relaxed),
+            resident_answers = RESIDENT_ANSWERS.load(Relaxed),
+            resident_misses = RESIDENT_MISSES.load(Relaxed),
             zeroed_mib = ZEROED.load(Relaxed) >> 20,
-            replaced = PATCHED.load(Relaxed),
             "console instructions"
         );
     }
     -1
 }
 
-/// Does `op`'s work on `ctx`, `next` the address after it, `code` its bytes.
-/// False when it cannot be done (memory that may not be written), `ctx` then
-/// unchanged.
+/// Whether an instruction that did not decode should be run again rather
+/// than left to crash: while patching is on, when a patch is under way or
+/// the site was patched (its bytes may have been read mid-patch).
+fn retry_undecoded(patching: bool, replacing: bool, site: Option<bool>) -> bool {
+    patching && (replacing || site == Some(true))
+}
+
+/// Does `op`'s work on `ctx`, `next` the address after it. False when it
+/// cannot be done (memory that may not be written), `ctx` then unchanged.
 ///
 /// # Safety
 /// As [`emulate`].
 #[cfg(windows)]
-unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
+unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
     match op {
         Op::Clzero { addr32 } => {
             let address = if addr32 {
@@ -583,12 +822,6 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
             let Some(limit) = gpr(ctx, limit).map(|r| *r) else {
                 return false;
             };
-            // Replaced by plain stores, the loop does not fault again; this
-            // pass is still done here.
-            // SAFETY: the title's code, where the loop's `clzero` just faulted.
-            if patches_clzero() && unsafe { patch_clzero(ctx.Rip, code) } {
-                replaced(op, ctx.Rip);
-            }
             // SAFETY: forwarded from the caller.
             return unsafe { zero(ctx, limit, next) };
         }
@@ -612,15 +845,9 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
             *r = u64::from(processor);
         }
         Op::Monitorx | Op::Mwaitx => {
-            // Without a prefix (3 bytes) the instruction is replaced by a
-            // wait for nothing, as the emulation is.
-            if let (&[a, b, c], Some(new)) = (code, wait_patch(op))
-                && patches_waits()
-                // SAFETY: the title's code, where the instruction just faulted.
-                && unsafe { patch(ctx.Rip, [a, b, c], new) }
-            {
-                replaced(op, ctx.Rip);
-            }
+            // SAFETY: the instruction's bytes, which the processor fetched.
+            unsafe { patch_wait(ctx.Rip, op) };
+            // This time it is done here, as before: the patch's work.
             if op == Op::Mwaitx {
                 std::hint::spin_loop();
             }
@@ -657,6 +884,10 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
             };
         }
         Op::Insertq { dst, src, field } => {
+            if let Field::Immediate { len, index } = field {
+                // SAFETY: the instruction the processor ran, ending at `next`.
+                unsafe { insertq_thunk::patch(ctx.Rip, next, dst, src, len, index) };
+            }
             // SAFETY: as above.
             let xmm = unsafe { &mut ctx.Anonymous.FltSave.XmmRegisters };
             let Some(&s) = xmm.get(src) else { return false };
@@ -673,9 +904,147 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64, code: &[u8]) -> bool {
             };
         }
         Op::Replaced => return true,
+        // Resumes where it faulted, to run what is there now.
+        Op::Patched { .. } => return PATCHING.load(Relaxed),
     }
     ctx.Rip = next;
     true
+}
+
+/// Patches the `monitorx` or `mwaitx` at `at` in place ([`wait_patch`]), so
+/// that the title's spin loop no longer faults at every turn. Tried once per
+/// site, and only in a code section of a title image; where anything fails
+/// (a span no compare-exchange covers, protection that cannot be changed,
+/// bytes that are not the instruction's), the site is remembered and its
+/// instruction is emulated at every execution, as without the patch.
+///
+/// Atomic as [`jump_over`]'s replacement: the bytes change with one
+/// compare-exchange of their aligned 8 or 16 bytes ([`span`]), so a thread
+/// running the code sees the old instruction or the new one; one that
+/// faulted on the old finds the new ([`Op::Patched`]) and resumes at the
+/// same address. One thread patches at a time, so that each gives the page
+/// back the protection it found.
+///
+/// # Safety
+/// `at` is the address of code of the process.
+#[cfg(windows)]
+unsafe fn patch_wait(at: u64, op: Op) {
+    if !PATCHING.load(Relaxed) || WAIT_SITES.find(at).is_some() {
+        return;
+    }
+    if WAIT_SITES.full() {
+        if SITES_FULL.fetch_add(1, Relaxed) == 0 {
+            tracing::warn!(
+                at = format_args!("{at:#x}"),
+                "console instructions: all {SITES} wait sites are taken; waits at other sites are emulated at every execution"
+            );
+        }
+        return;
+    }
+    let Some((old, new)) = wait_patch(op) else {
+        return;
+    };
+    if REPLACING.swap(true, std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    // Another thread may have tried the site, or taken the last slot,
+    // meanwhile; sites are remembered only by the thread that patches, and
+    // a site is patched only where it can be remembered (a patched site
+    // that faults mid-patch is told apart by it, see `retry_undecoded`).
+    if WAIT_SITES.find(at).is_none() && !WAIT_SITES.full() {
+        let tried = match span(at, new.len()) {
+            None => Err("crosses a 16-byte boundary"),
+            Some(span) => match crate::threads::in_title_code(at as usize, new.len() as u32) {
+                // The list of images is in use: another time.
+                None => Ok(false),
+                Some(false) => Err("outside the title's code"),
+                // SAFETY: forwarded from the caller; the span holds the
+                // site's bytes, in a title's code.
+                Some(true) => unsafe { exchange(span, &old, &new) }.map(|()| true),
+            },
+        };
+        match tried {
+            Ok(false) => {}
+            Ok(true) => {
+                WAIT_SITES.put(at, true);
+                SITES_PATCHED.fetch_add(1, Relaxed);
+                let name = op.kind().0;
+                tracing::debug!(
+                    at = format_args!("{at:#x}"),
+                    "console instruction: patched {name} in place"
+                );
+            }
+            Err(why) => {
+                WAIT_SITES.put(at, false);
+                SITES_REFUSED.fetch_add(1, Relaxed);
+                tracing::debug!(
+                    at = format_args!("{at:#x}"),
+                    "console instruction: wait left to emulation: {why}"
+                );
+            }
+        }
+    }
+    REPLACING.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Writes `new` over `old` in `span` with one compare-exchange, the span
+/// made writable meanwhile and given its protection back. Ok when the new
+/// bytes are there after it.
+///
+/// # Safety
+/// `span` lies in code of the process.
+#[cfg(windows)]
+unsafe fn exchange(span: Span, old: &[u8], new: &[u8]) -> Result<(), &'static str> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if span.width == 16 && !std::arch::is_x86_feature_detected!("cmpxchg16b") {
+        return Err("no 16-byte compare-exchange");
+    }
+    let word = span.at as *mut u8;
+    let mut was = 0;
+    // SAFETY: the span is code of the process (whole pages are protected).
+    if unsafe { VirtualProtect(word.cast(), span.width, PAGE_EXECUTE_READWRITE, &mut was) } == 0 {
+        return Err("its protection cannot be changed");
+    }
+    // One compare-exchange of the span: the bytes found there (`now` when
+    // it wrote `next`). A span of 8 is the low 8 bytes of the value.
+    let swap = |now: u128, next: u128| -> u128 {
+        if span.width == 8 {
+            // SAFETY: the span is aligned, mapped and now writable.
+            let cell = unsafe { AtomicU64::from_ptr(word.cast()) };
+            let found = cell.compare_exchange(now as u64, next as u64, SeqCst, SeqCst);
+            u128::from(found.unwrap_or_else(|found| found))
+        } else {
+            // SAFETY: as above, aligned to 16.
+            unsafe { std::arch::x86_64::cmpxchg16b(word.cast(), now, next, SeqCst, SeqCst) }
+        }
+    };
+    // Exchanging 0 for 0 reads the span whole. Code does not change under
+    // the patch, but a span of it might be patched by someone else: a few
+    // turns, then the site is left alone.
+    let mut now = swap(0, 0);
+    let mut done = Err("its bytes kept changing");
+    for _ in 0..4 {
+        match splice(now, span.offset, old, new) {
+            Splice::Done => done = Ok(()),
+            Splice::Changed => done = Err("its bytes are not the instruction's"),
+            Splice::Write(next) => {
+                let found = swap(now, next);
+                if found != now {
+                    now = found;
+                    continue;
+                }
+                done = Ok(());
+            }
+        }
+        break;
+    }
+    // SAFETY: gives back the protection found; the bytes the processor may
+    // have fetched before the change are dropped.
+    unsafe {
+        VirtualProtect(word.cast(), span.width, was, &mut was);
+        FlushInstructionCache(GetCurrentProcess(), word.cast(), span.width);
+    }
+    done
 }
 
 /// The zeroing loop at `ctx.Rip`, `end` the address after its `jb`: runs
@@ -771,6 +1140,21 @@ fn writable_end(at: u64) -> Option<u64> {
     if let Ok(Some(end)) = remembered {
         return Some(end);
     }
+    let in_run = RUN.try_with(|r| {
+        let (start, end, uses) = r.get();
+        let inside = uses > 0 && start <= at && at < end;
+        if inside {
+            r.set((start, end, uses - 1));
+        }
+        inside.then_some(end)
+    });
+    if let Ok(Some(end)) = in_run {
+        return Some(end);
+    }
+    if let Some(end) = resident_writable_end(at) {
+        let _ = RUN.try_with(|r| r.set((at & !(PAGE - 1), end, REGION_USES)));
+        return Some(end);
+    }
     let info = query(at)?;
     let protect = info.Protect & !(PAGE_NOCACHE | PAGE_WRITECOMBINE);
     if info.State != MEM_COMMIT || (protect != PAGE_READWRITE && protect != PAGE_EXECUTE_READWRITE)
@@ -785,6 +1169,62 @@ fn writable_end(at: u64) -> Option<u64> {
         r.set(regions);
     });
     Some(end)
+}
+
+/// Pages [`resident_writable_end`] asks about at once.
+#[cfg(windows)]
+const RESIDENT_ASK: usize = 64;
+
+/// The end of the run of resident, writable pages from `at`'s on (at most
+/// [`RESIDENT_ASK`] of them), asking the kernel about each page alone
+/// (`QueryWorkingSetEx`, no walk), or None when `at`'s page is not one:
+/// the caller then asks [`query`]. A `VirtualQuery` walks from `at` to the
+/// end of its region, which in the title's 0.3-2 GB blocks took 1-18 ms a
+/// question (measured in game, i7-10700K), on the submitting thread, at
+/// every region a thread's [`Regions`] had forgotten; these answers take
+/// microseconds. A page with `PAGE_GUARD`, or not in the working set, is not
+/// taken here.
+#[cfg(windows)]
+fn resident_writable_end(at: u64) -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    };
+    let first = at & !(PAGE - 1);
+    // SAFETY: plain data.
+    let mut info: [PSAPI_WORKING_SET_EX_INFORMATION; RESIDENT_ASK] = unsafe { std::mem::zeroed() };
+    for (i, entry) in info.iter_mut().enumerate() {
+        entry.VirtualAddress = first.wrapping_add(i as u64 * PAGE) as *mut _;
+    }
+    // SAFETY: `RESIDENT_ASK` entries of the size given; our own process.
+    let asked = unsafe {
+        K32QueryWorkingSetEx(
+            GetCurrentProcess(),
+            info.as_mut_ptr().cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } != 0;
+    let run = if asked {
+        info.iter()
+            // SAFETY: plain data the query filled in.
+            .take_while(|entry| resident_writable(unsafe { entry.VirtualAttributes.Flags } as u64))
+            .count() as u64
+    } else {
+        0
+    };
+    let counter = if run > 0 { &RESIDENT_ANSWERS } else { &RESIDENT_MISSES };
+    counter.fetch_add(1, Relaxed);
+    (run > 0).then(|| first + run * PAGE)
+}
+
+/// Whether a `QueryWorkingSetEx` answer is a page in the working set
+/// (bit 0) whose protection (bits 4-14) is read-write or
+/// execute-read-write, a caching modifier aside (as [`writable_end`] takes).
+fn resident_writable(flags: u64) -> bool {
+    const RW: u32 = 0x04;
+    const ERW: u32 = 0x40;
+    const NOCACHE_WRITECOMBINE: u32 = 0x200 | 0x400;
+    let protect = ((flags >> 4) & 0x7ff) as u32 & !NOCACHE_WRITECOMBINE;
+    flags & 1 != 0 && (protect == RW || protect == ERW)
 }
 
 /// Whether the page after the one holding `rip` is readable, asked once per
@@ -820,218 +1260,6 @@ fn next_page_readable(rip: u64) -> bool {
         a.set(answers);
     });
     readable
-}
-
-/// Places replaced in the title's code (diagnostics).
-#[cfg(windows)]
-static PATCHED: AtomicU64 = AtomicU64::new(0);
-
-/// Whether `monitorx` and `mwaitx` are replaced in the title's code the first
-/// time they fault (`monitorx` by a 3-byte no-op, `mwaitx` by `pause` and a
-/// no-op): emulated, each pass of the title's wait loop is a trip into
-/// Windows and back, and no lighter a wait. `LARP_PATCH_WAITS=0`: emulated
-/// each time.
-#[cfg(windows)]
-fn patches_waits() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_PATCH_WAITS").is_none_or(|v| v != "0"))
-}
-
-/// Whether the zeroing loop ([`Op::ZeroLoop`]) is replaced the first time it
-/// faults by a jump to the same loop with plain stores ([`clzero_stub`]).
-/// `LARP_PATCH_CLZERO=0`: emulated each time.
-#[cfg(windows)]
-fn patches_clzero() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_PATCH_CLZERO").is_none_or(|v| v != "0"))
-}
-
-/// What replaces the 3 bytes of a wait instruction.
-fn wait_patch(op: Op) -> Option<[u8; 3]> {
-    match op {
-        Op::Monitorx => Some([0x0f, 0x1f, 0x00]),
-        Op::Mwaitx => Some([0xf3, 0x90, 0x90]),
-        _ => None,
-    }
-}
-
-/// `jmp rel32` at `at` to `to`, if it reaches.
-fn jump(at: u64, to: u64) -> Option<[u8; 5]> {
-    let rel = i32::try_from((to as i64).wrapping_sub((at as i64).wrapping_add(5))).ok()?;
-    let [a, b, c, d] = rel.to_le_bytes();
-    Some([0xe9, a, b, c, d])
-}
-
-/// The 12-byte zeroing loop at `at` (`clzero`, `add rax, 40h`, `cmp`, `jb`)
-/// with plain stores, as code at `stub`: every register and the flags come
-/// out as the loop leaves them. `cmp` is its `cmp rax, reg` (`39 /r`, the
-/// register not RAX); `None` for another form. The scratch register is saved
-/// on the stack and back before the compare, whose register it may be.
-fn clzero_stub(at: u64, stub: u64, cmp: [u8; 3]) -> Option<Vec<u8>> {
-    if !matches!(cmp[0], 0x48 | 0x4c)
-        || cmp[1] != 0x39
-        || cmp[2] & 0xc7 != 0xc0
-        || (cmp[0] == 0x48 && cmp[2] == 0xc0)
-    {
-        return None;
-    }
-    let mut code = vec![
-        0x51, // push rcx
-        0x48, 0x89, 0xc1, // mov rcx, rax
-        0x48, 0x83, 0xe1, 0xc0, // and rcx, -64
-    ];
-    for k in 0..8 {
-        code.extend([0x48, 0xc7, 0x41, k * 8, 0, 0, 0, 0]); // mov qword [rcx + 8k], 0
-    }
-    code.push(0x59); // pop rcx
-    code.extend([0x48, 0x83, 0xc0, 0x40]); // add rax, 40h
-    code.extend(cmp);
-    let back = -(code.len() as i64 + 2);
-    code.extend([0x72, i8::try_from(back).ok()? as u8]); // jb the start
-    let end = stub + code.len() as u64;
-    code.extend(jump(end, at + 12)?);
-    Some(code)
-}
-
-/// The aligned 16 bytes `word` around address `at` with the bytes at `at`
-/// replaced; `None` where they do not all lie in those 16.
-fn with_patch(word: u128, at: u64, patch: &[u8]) -> Option<u128> {
-    let offset = (at & 15) as usize;
-    let mut bytes = word.to_le_bytes();
-    bytes.get_mut(offset..offset + patch.len())?.copy_from_slice(patch);
-    Some(u128::from_le_bytes(bytes))
-}
-
-/// Room for [`clzero_stub`]s within reach of the title's code: where it is
-/// and the bytes used.
-#[cfg(windows)]
-static STUBS: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
-#[cfg(windows)]
-const STUBS_LEN: u64 = 64 << 10;
-
-/// Memory for code within reach of a `jmp rel32` at `at`.
-#[cfg(windows)]
-fn near(at: u64) -> Option<u64> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
-    let at = at & !0xffff;
-    (0x10_0000..0x7000_0000u64)
-        .step_by(0x10_0000)
-        .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
-        .flatten()
-        .find_map(|place| {
-            // SAFETY: reserves free memory at that address or fails.
-            let got = unsafe {
-                VirtualAlloc(place as *const _, STUBS_LEN as usize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
-            } as u64;
-            (got != 0).then_some(got)
-        })
-}
-
-/// Replaces the zeroing loop at `at`, whose bytes are `code`, by a jump to
-/// [`clzero_stub`]: whether it did. No thread is ever inside the loop's
-/// other instructions (the emulation does the whole loop, or stays at the
-/// `clzero`), so the jump's five bytes may cover two of them.
-///
-/// # Safety
-/// `at` is in the title's code, which stays mapped.
-#[cfg(windows)]
-unsafe fn patch_clzero(at: u64, code: &[u8]) -> bool {
-    let &[a, b, c, d, e, _, _, x, y, z, 0x72, 0xf4] = code else {
-        return false;
-    };
-    if (at & 15) + 5 > 16 {
-        return false;
-    }
-    let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
-    if stubs.is_none() {
-        *stubs = near(at).map(|place| (place, 0));
-    }
-    let Some((place, used)) = stubs.as_mut() else {
-        return false;
-    };
-    let stub = *place + *used;
-    let (Some(body), Some(jump)) = (clzero_stub(at, stub, [x, y, z]), jump(at, stub)) else {
-        return false;
-    };
-    if *used + body.len() as u64 > STUBS_LEN {
-        return false;
-    }
-    // SAFETY: our own memory, which nothing runs until the jump is in place;
-    // then the title's code.
-    unsafe {
-        std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
-        if !patch(at, [a, b, c, d, e], jump) {
-            return false;
-        }
-    }
-    *used += (body.len() as u64).next_multiple_of(16);
-    true
-}
-
-/// Replaces the bytes at `at`, which are `was`, by `new`, in one store that
-/// other threads see whole (a thread that faulted on the old bytes finds the
-/// new ones: [`Op::Replaced`]). False where they cross 16 aligned bytes,
-/// another thread is replacing, or the page cannot be written.
-///
-/// # Safety
-/// `at` is in code that stays mapped, and `new` does there what `was` does.
-#[cfg(windows)]
-unsafe fn patch<const N: usize>(at: u64, was: [u8; N], new: [u8; N]) -> bool {
-    use std::sync::atomic::Ordering::{Acquire, Release, SeqCst};
-    if (at & 15) as usize + N > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
-        return false;
-    }
-    // One thread at a time, so that each gives the page back the protection
-    // it found (shared with `jump_over`).
-    if REPLACING.swap(true, Acquire) {
-        return false;
-    }
-    let word = (at & !15) as *mut u128;
-    let here = (at & 15) as usize..(at & 15) as usize + N;
-    let mut old = 0;
-    // SAFETY: the aligned 16 bytes around the instruction lie in one page of
-    // mapped code, made writable for the store and given back its
-    // protection; the processor has the instruction (asked above).
-    let done = unsafe {
-        if VirtualProtect(word.cast(), 16, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-            false
-        } else {
-            let mut now = std::arch::x86_64::cmpxchg16b(word, 0, 0, SeqCst, SeqCst);
-            let done = loop {
-                let bytes = &now.to_le_bytes()[here.clone()];
-                if bytes == new {
-                    break true;
-                }
-                let Some(next) = (bytes == was).then(|| with_patch(now, at, &new)).flatten() else {
-                    break false;
-                };
-                let there = std::arch::x86_64::cmpxchg16b(word, now, next, SeqCst, SeqCst);
-                if there == now {
-                    break true;
-                }
-                now = there;
-            };
-            VirtualProtect(word.cast(), 16, old, &mut old);
-            FlushInstructionCache(GetCurrentProcess(), word.cast(), 16);
-            done
-        }
-    };
-    REPLACING.store(false, Release);
-    done
-}
-
-/// Counts a place replaced, and logs the first of each kind.
-#[cfg(windows)]
-fn replaced(op: Op, at: u64) {
-    PATCHED.fetch_add(1, Relaxed);
-    static LOGGED: AtomicU32 = AtomicU32::new(0);
-    let (name, bit) = op.kind();
-    if LOGGED.fetch_or(bit, Relaxed) & bit == 0 {
-        tracing::info!(
-            at = format_args!("{at:#x}"),
-            "console instruction: {name} replaced in the title's code (logged once)"
-        );
-    }
 }
 
 /// Puts a short jump to the next instruction over the first two bytes of
@@ -1082,234 +1310,172 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ANSWER_USES, Answers, MONITORX, MONITORX_PATCHED, MWAITX, MWAITX_PATCHED, Op, SITES, Sites,
+        Span, Splice, classify, retry_undecoded, span, splice, wait_patch,
+    };
 
-    /// The bit-field rules of AMD's manual (EXTRQ, INSERTQ): length and index
-    /// six bits each, a length of 0 meaning 64, the field moved to bit 0 and
-    /// zero-extended (`extrq`), or put in place of the destination's
-    /// (`insertq`).
-    #[test]
-    fn bit_fields_follow_the_manual() {
-        let v = 0x1234_5678_9abc_def0;
-        assert_eq!(extrq(v, 8, 4), 0xef);
-        assert_eq!(extrq(v, 16, 48), 0x1234);
-        assert_eq!(extrq(v, 1, 63), 0);
-        assert_eq!(extrq(v, 0, 0), v, "length 0 is 64");
-        assert_eq!(extrq(v, 64 + 8, 64 + 4), 0xef, "six bits each");
-        assert_eq!(insertq(u64::MAX, 0, 8, 8), 0xffff_ffff_ffff_00ff);
-        assert_eq!(insertq(0, 0xffff_abcd, 16, 48), 0xabcd_0000_0000_0000);
-        assert_eq!(insertq(v, 0xffff_ffff_ffff_fff5, 4, 0), 0x1234_5678_9abc_def5);
-        assert_eq!(insertq(v, 7, 0, 0), 7, "length 0 is 64");
-        // The register forms' controls: bits 5:0 the length, 13:8 the index.
-        assert_eq!(field_of(0x1008), (8, 16));
-        assert_eq!(field_of(0xffff_ffff_ffff_ffff), (63, 63));
+    /// A span's bytes as the value [`splice`] takes.
+    fn value(bytes: [u8; 16]) -> u128 {
+        u128::from_le_bytes(bytes)
     }
 
     #[test]
-    fn console_instructions_are_told() {
-        let ip = 0x1000;
-        let op = |bytes: &[u8]| {
-            let d = classify(bytes, ip);
-            (d.op, d.next - ip)
-        };
-        let field = |len, index| Field::Immediate { len, index };
-        assert_eq!(op(&[0x66, 0x0f, 0x78, 0xc1, 0x08, 0x04]), (Some(Op::Extrq { dst: 1, field: field(8, 4) }), 6));
-        assert_eq!(op(&[0x66, 0x0f, 0x79, 0xca]), (Some(Op::Extrq { dst: 1, field: Field::Register(2) }), 4));
-        assert_eq!(op(&[0x66, 0x45, 0x0f, 0x79, 0xc1]), (Some(Op::Extrq { dst: 8, field: Field::Register(9) }), 5));
+    fn the_wait_instructions_and_their_patches_are_told_apart() {
+        let op = |bytes: &[u8]| classify(bytes, 0x1000).op;
+        assert_eq!(op(&MONITORX), Some(Op::Monitorx));
+        assert_eq!(op(&MWAITX), Some(Op::Mwaitx));
+        assert_eq!(op(&MONITORX_PATCHED), Some(Op::Patched { mwaitx: false }));
+        assert_eq!(op(&MWAITX_PATCHED), Some(Op::Patched { mwaitx: true }));
+        // A lone `pause` or another nop is nothing of ours.
+        assert_eq!(op(&[0xf3, 0x90, 0xc3]), None);
+        assert_eq!(op(&[0x0f, 0x1f, 0x40, 0x00]), None);
+        // Patches are as long as what they replace.
+        assert_eq!(classify(&MONITORX, 0x1000).next, 0x1003);
+        assert_eq!(classify(&MWAITX, 0x1000).next, 0x1003);
+    }
+
+    #[test]
+    fn only_the_wait_instructions_are_patched() {
+        assert_eq!(wait_patch(Op::Monitorx), Some((MONITORX, MONITORX_PATCHED)));
+        assert_eq!(wait_patch(Op::Mwaitx), Some((MWAITX, MWAITX_PATCHED)));
+        assert_eq!(wait_patch(Op::Rdpru), None);
+        assert_eq!(wait_patch(Op::Patched { mwaitx: true }), None);
+    }
+
+    #[test]
+    fn a_patch_inside_an_aligned_8_bytes_takes_those() {
+        for (at, offset) in [(0x1000, 0), (0x1003, 3), (0x1005, 5), (0x100d, 5)] {
+            assert_eq!(
+                span(at, 3),
+                Some(Span {
+                    at: at - offset as u64,
+                    width: 8,
+                    offset
+                }),
+                "{at:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_patch_across_8_bytes_takes_the_aligned_16() {
         assert_eq!(
-            op(&[0xf2, 0x0f, 0x78, 0xca, 0x10, 0x08]),
-            (Some(Op::Insertq { dst: 1, src: 2, field: field(16, 8) }), 6)
+            span(0x1006, 3),
+            Some(Span {
+                at: 0x1000,
+                width: 16,
+                offset: 6
+            })
         );
-        assert_eq!(op(&[0xf2, 0x0f, 0x79, 0xca]), (Some(Op::Insertq { dst: 1, src: 2, field: Field::Register(2) }), 4));
-        assert_eq!(op(&[0x0f, 0x01, 0xfa, 0x90]), (Some(Op::Monitorx), 3));
-        assert_eq!(op(&[0x0f, 0x01, 0xfb, 0x90]), (Some(Op::Mwaitx), 3));
-        assert_eq!(op(&[0x0f, 0x01, 0xfd, 0x90]), (Some(Op::Rdpru), 3));
-        let zero_loop = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x48, 0x39, 0xd0, 0x72, 0xf4, 0xc3];
-        assert_eq!(op(&zero_loop), (Some(Op::ZeroLoop { limit: 2 }), 12));
-        // What this module writes over them runs again where a thread faulted.
-        for replaced in [&[0x0f, 0x1f, 0x00][..], &[0xf3, 0x90, 0x90], &[0xe9, 1, 2, 3, 0]] {
-            assert_eq!(op(replaced).0, Some(Op::Replaced));
-        }
-        // `ud2`, the title's own trap, is not this module's.
-        assert_eq!(op(&[0x0f, 0x0b]).0, None);
+        assert_eq!(
+            span(0x100f - 2, 3),
+            Some(Span {
+                at: 0x1008,
+                width: 8,
+                offset: 5
+            })
+        );
+        assert_eq!(
+            span(0x1007, 3),
+            Some(Span {
+                at: 0x1000,
+                width: 16,
+                offset: 7
+            })
+        );
     }
 
     #[test]
-    fn replacements_stay_inside_sixteen_aligned_bytes() {
-        let word = u128::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 0x0f, 0x01, 0xfb, 11, 12, 13, 14, 15, 16]);
-        let new = with_patch(word, 0x1007, &[0xf3, 0x90, 0x90]).unwrap();
-        assert_eq!(new.to_le_bytes(), [1, 2, 3, 4, 5, 6, 7, 0xf3, 0x90, 0x90, 11, 12, 13, 14, 15, 16]);
-        assert!(with_patch(word, 0x100d, &[0; 3]).is_some());
-        assert!(with_patch(word, 0x100e, &[0; 3]).is_none(), "crosses into the next sixteen");
-        assert!(clzero_stub(0x1000, 0x2000, [0x48, 0x39, 0xc0]).is_none(), "against rax itself");
-        assert!(jump(0x1000, 0x9000_0000_0000).is_none(), "out of reach");
-        assert_eq!(jump(0x1000, 0x1000), Some([0xe9, 0xfb, 0xff, 0xff, 0xff]));
+    fn a_patch_across_16_bytes_or_a_page_is_refused() {
+        assert_eq!(span(0x100e, 3), None);
+        assert_eq!(span(0x100f, 3), None);
+        // The last bytes of a page: a 16-byte boundary too.
+        assert_eq!(span(0x1ffe, 3), None);
+        assert_eq!(span(0x1ffd, 3).map(|s| s.at + s.width as u64), Some(0x2000));
     }
 
-    /// A page of our own holding `code`, executable; freed when dropped.
-    #[cfg(windows)]
-    struct Code(*mut u8);
-
-    #[cfg(windows)]
-    impl Code {
-        fn new(at: usize, code: &[u8]) -> Code {
-            use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
-            // SAFETY: memory of our own, written inside it.
-            unsafe {
-                let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE).cast::<u8>();
-                assert!(!page.is_null());
-                std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(at), code.len());
-                Code(page)
-            }
-        }
-        fn at(&self, offset: usize) -> u64 {
-            self.0 as u64 + offset as u64
-        }
-    }
-
-    #[cfg(windows)]
-    impl Drop for Code {
-        fn drop(&mut self) {
-            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
-            // SAFETY: our own allocation.
-            unsafe { VirtualFree(self.0.cast(), 0, MEM_RELEASE) };
-        }
-    }
-
-    /// `extrq` and `insertq` emulated against the processor's own where it
-    /// has SSE4a (an AMD processor): the register forms on fields that fit
-    /// in 64 bits (wider ones are undefined), and both immediate forms.
-    #[cfg(windows)]
     #[test]
-    fn sse4a_emulated_as_the_processor_does() {
-        use std::arch::asm;
-        use std::arch::x86_64::{__m128i, _mm_cvtsi128_si64, _mm_set_epi64x};
-        let native = std::is_x86_feature_detected!("sse4a");
-        if !native {
-            println!("no SSE4a here: the emulation is checked against the manual's rules only");
-        }
-        // xmm0 the destination, xmm1 the source.
-        let emulated = |code: &[u8], dst: u64, src: (u64, u64)| {
-            let page = Code::new(0, code);
-            // SAFETY: a context of our own, the instruction in our page.
-            unsafe {
-                let mut ctx: CONTEXT = std::mem::zeroed();
-                ctx.Rip = page.at(0);
-                let xmm = &mut ctx.Anonymous.FltSave.XmmRegisters;
-                xmm[0] = M128A { Low: dst, High: 0x5555 };
-                xmm[1] = M128A { Low: src.0, High: src.1 as i64 };
-                assert_eq!(emulate(&mut ctx), -1);
-                assert_eq!(ctx.Rip, page.at(code.len()));
-                ctx.Anonymous.FltSave.XmmRegisters[0].Low
-            }
+    fn the_old_bytes_are_replaced_and_the_rest_kept() {
+        let mut bytes: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        bytes[7..10].copy_from_slice(&MWAITX);
+        let mut want = bytes;
+        want[7..10].copy_from_slice(&MWAITX_PATCHED);
+        assert_eq!(
+            splice(value(bytes), 7, &MWAITX, &MWAITX_PATCHED),
+            Splice::Write(value(want))
+        );
+    }
+
+    #[test]
+    fn an_8_byte_span_keeps_its_high_bytes_clear() {
+        let mut bytes = [0xccu8; 16];
+        bytes[8..].fill(0);
+        bytes[2..5].copy_from_slice(&MONITORX);
+        let Splice::Write(next) = splice(value(bytes), 2, &MONITORX, &MONITORX_PATCHED) else {
+            panic!("not written");
         };
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut random = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for _ in 0..2000 {
-            let (dst, src) = (random(), random());
-            let len = (random() % 64) as u8;
-            let index = if len == 0 { 0 } else { (random() % u64::from(65 - len)) as u8 };
-            let control = u64::from(len) | u64::from(index) << 8 | (random() & !0x3f3f);
-            // extrq xmm0, xmm1 (control in xmm1's low quadword)
-            let e = emulated(&[0x66, 0x0f, 0x79, 0xc1], dst, (control, random()));
-            assert_eq!(e, extrq(dst, len, index));
-            // insertq xmm0, xmm1 (control in xmm1's high quadword)
-            let i = emulated(&[0xf2, 0x0f, 0x79, 0xc1], dst, (src, control));
-            assert_eq!(i, insertq(dst, src, len, index));
-            // The immediate forms.
-            assert_eq!(emulated(&[0x66, 0x0f, 0x78, 0xc0, len, index], dst, (0, 0)), e);
-            assert_eq!(emulated(&[0xf2, 0x0f, 0x78, 0xc1, len, index], dst, (src, 0)), i);
-            if native {
-                // SAFETY: the processor has SSE4a (asked above).
-                let (he, hi) = unsafe {
-                    let (mut a, mut b): (__m128i, __m128i) = (_mm_set_epi64x(0, dst as i64), _mm_set_epi64x(0, dst as i64));
-                    // extrq xmm0, xmm1; insertq xmm0, xmm1 (as bytes: no assembler needs to know them)
-                    asm!(".byte 0x66, 0x0f, 0x79, 0xc1", inout("xmm0") a, in("xmm1") _mm_set_epi64x(0, control as i64), options(pure, nomem, nostack));
-                    asm!(".byte 0xf2, 0x0f, 0x79, 0xc1", inout("xmm0") b, in("xmm1") _mm_set_epi64x(control as i64, src as i64), options(pure, nomem, nostack));
-                    (_mm_cvtsi128_si64(a) as u64, _mm_cvtsi128_si64(b) as u64)
-                };
-                assert_eq!((e, i), (he, hi), "dst {dst:#x} src {src:#x} len {len} index {index}");
-            }
-        }
+        assert_eq!(next >> 64, 0);
+        assert_eq!(&next.to_le_bytes()[2..5], &MONITORX_PATCHED);
+        assert_eq!(&next.to_le_bytes()[..2], &[0xcc, 0xcc]);
     }
 
-    /// `monitorx; mwaitx; ret`: each is replaced at its first fault and then
-    /// runs; one over the end of its sixteen bytes is left alone.
-    #[cfg(windows)]
     #[test]
-    fn a_wait_faults_once() {
-        let code = [0x0f, 0x01, 0xfa, 0x0f, 0x01, 0xfb, 0xc3];
-        let page = Code::new(6, &code);
-        // SAFETY: our own page; `emulate` on a context of our own.
-        unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), page.0.add(46), code.len());
-            let mut ctx: CONTEXT = std::mem::zeroed();
-            for rip in [page.at(6), page.at(9), page.at(46)] {
-                ctx.Rip = rip;
-                assert_eq!(emulate(&mut ctx), -1);
-                assert_eq!(ctx.Rip, rip + 3);
-            }
-            assert_eq!(std::slice::from_raw_parts(page.0.add(6), 7), [0x0f, 0x1f, 0x00, 0xf3, 0x90, 0x90, 0xc3]);
-            assert_eq!(std::slice::from_raw_parts(page.0.add(46), 3), [0x0f, 0x01, 0xfa]);
-            // A thread that faulted there before the replacement runs it.
-            ctx.Rip = page.at(6);
-            assert_eq!(emulate(&mut ctx), -1);
-            assert_eq!(ctx.Rip, page.at(6));
-            let run: extern "system" fn() = std::mem::transmute(page.0.add(6));
-            run();
-        }
+    fn a_patched_site_is_found_patched() {
+        let mut bytes = [0x90u8; 16];
+        bytes[4..7].copy_from_slice(&MWAITX_PATCHED);
+        assert_eq!(
+            splice(value(bytes), 4, &MWAITX, &MWAITX_PATCHED),
+            Splice::Done
+        );
     }
 
-    /// The zeroing loop: emulated whole at its fault and replaced; then the
-    /// stores zero the lines it names and no other byte, and RAX comes out as
-    /// from the loop. Against RDX, RCX (the stub's scratch register) and R8.
-    #[cfg(windows)]
     #[test]
-    fn a_zero_loop_becomes_plain_stores() {
-        for (cmp, by) in [([0x48, 0x39, 0xd0], 2), ([0x48, 0x39, 0xc8], 1), ([0x4c, 0x39, 0xc0], 8)] {
-            // A function of (start in rcx, end in rdx): the start in rax, the
-            // end in the compare's register, the loop at 16; returns rax.
-            let mut code = vec![0x48, 0x89, 0xc8]; // mov rax, rcx
-            match by {
-                1 => code.extend([0x48, 0x89, 0xd1]), // mov rcx, rdx
-                8 => code.extend([0x49, 0x89, 0xd0]), // mov r8, rdx
-                _ => {}
-            }
-            code.resize(16, 0x90);
-            code.extend([0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40]);
-            code.extend(cmp);
-            code.extend([0x72, 0xf4, 0xc3]);
-            let page = Code::new(0, &code);
-            let mut block = vec![0xaau8; 64 * 8 + 64];
-            let base = block.as_mut_ptr() as u64;
-            let first = base.next_multiple_of(64);
-            // SAFETY: our own page and block; `emulate` on a context of our own.
-            unsafe {
-                let mut ctx: CONTEXT = std::mem::zeroed();
-                ctx.Rip = page.at(16);
-                ctx.Rax = first;
-                (ctx.Rdx, ctx.Rcx, ctx.R8) = (first + 128, first + 128, first + 128);
-                assert_eq!(emulate(&mut ctx), -1);
-                assert_eq!((ctx.Rip, ctx.Rax), (page.at(28), first + 128));
-                assert_eq!(*page.0.add(16), 0xe9, "a jump");
-                let run: extern "system" fn(u64, u64) -> u64 = std::mem::transmute(page.0);
-                let at = (first - base) as usize;
-                // From inside a line to inside the third: whole lines.
-                block.fill(0xaa);
-                assert_eq!(run(first + 8, first + 130), first + 8 + 128);
-                assert!(block[at..at + 128].iter().all(|&b| b == 0));
-                assert!(block[..at].iter().chain(&block[at + 128..]).all(|&b| b == 0xaa));
-                // An end at the start: one line.
-                block.fill(0xaa);
-                assert_eq!(run(first, first), first + 64);
-                assert!(block[at..at + 64].iter().all(|&b| b == 0) && block[at + 64] == 0xaa);
-            }
+    fn other_bytes_are_left_alone() {
+        let mut bytes = [0x90u8; 16];
+        // A prefixed `monitorx` (address size): not the plain encoding.
+        bytes[4..8].copy_from_slice(&[0x67, 0x0f, 0x01, 0xfa]);
+        assert_eq!(
+            splice(value(bytes), 4, &MONITORX, &MONITORX_PATCHED),
+            Splice::Changed
+        );
+        // A patch that would run past the span.
+        assert_eq!(splice(0, 14, &MWAITX, &MWAITX_PATCHED), Splice::Changed);
+    }
+
+    #[test]
+    fn sites_are_remembered_with_how_they_went() {
+        let sites = Sites::new();
+        assert_eq!(sites.find(0x7ff6_1234_5678), None);
+        assert!(sites.put(0x7ff6_1234_5678, true));
+        assert!(sites.put(0x7ff6_1234_9000, false));
+        assert_eq!(sites.find(0x7ff6_1234_5678), Some(true));
+        assert_eq!(sites.find(0x7ff6_1234_9000), Some(false));
+        assert_eq!(sites.find(0x7ff6_1234_5679), None);
+        assert!(!sites.full());
+    }
+
+    #[test]
+    fn sites_stop_being_taken_when_full() {
+        let sites = Sites::new();
+        for i in 0..SITES as u64 {
+            assert!(sites.put(0x1000 + i, i % 2 == 0));
         }
+        assert!(sites.full());
+        assert!(!sites.put(0x9000, true));
+        assert_eq!(sites.find(0x1000 + SITES as u64 - 1), Some(false));
+        assert_eq!(sites.find(0x9000), None);
+    }
+
+    #[test]
+    fn undecoded_bytes_retry_when_their_patch_finished_after_the_read() {
+        // Mid-patch, or patched since the bytes were read: run it again.
+        assert!(retry_undecoded(true, true, None));
+        assert!(retry_undecoded(true, false, Some(true)));
+        // Refused, never tried, or patching off: an undecodable instruction.
+        assert!(!retry_undecoded(true, false, Some(false)));
+        assert!(!retry_undecoded(true, false, None));
+        assert!(!retry_undecoded(false, true, Some(true)));
     }
 
     #[test]
@@ -1328,5 +1494,109 @@ mod tests {
             answers.put(0x1_000, !readable);
             assert_eq!(answers.get(0x1_000), Some(!readable));
         }
+    }
+}
+
+#[cfg(test)]
+mod resident_tests {
+    use super::*;
+
+    /// 16 pages reserved, the first 8 committed read-write and touched: a
+    /// resident run that ends at `base + 8 pages` whatever other test threads
+    /// do to the heap.
+    #[cfg(windows)]
+    struct Fixed(u64);
+
+    #[cfg(windows)]
+    impl Fixed {
+        fn new() -> Self {
+            use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+            // SAFETY: fresh reservation of our own, released in `drop`.
+            let base = unsafe {
+                let size = 16 * PAGE as usize;
+                let base = VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS);
+                assert!(!base.is_null());
+                let committed = VirtualAlloc(base, 8 * PAGE as usize, MEM_COMMIT, PAGE_READWRITE);
+                assert!(!committed.is_null());
+                std::ptr::write_bytes(base.cast::<u8>(), 1, 8 * PAGE as usize);
+                base as u64
+            };
+            Fixed(base)
+        }
+
+        fn end(&self) -> u64 {
+            self.0 + 8 * PAGE
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Fixed {
+        fn drop(&mut self) {
+            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+            // SAFETY: made by `new`, released once.
+            unsafe { VirtualFree(self.0 as *mut _, 0, MEM_RELEASE) };
+        }
+    }
+
+    #[test]
+    fn resident_writable_reads_valid_and_protection() {
+        let page = |valid: u64, protect: u64| valid | protect << 4;
+        assert!(resident_writable(page(1, 0x04)));
+        assert!(resident_writable(page(1, 0x40)));
+        assert!(
+            resident_writable(page(1, 0x04 | 0x400)),
+            "write-combined read-write"
+        );
+        assert!(!resident_writable(page(0, 0x04)), "not in the working set");
+        assert!(
+            !resident_writable(page(1, 0x02)),
+            "read-only (a guarded block)"
+        );
+        assert!(!resident_writable(page(1, 0x04 | 0x100)), "a guard page");
+        assert!(!resident_writable(page(1, 0x08)), "copy-on-write");
+        // Share count, shared and node bits around the protection change nothing.
+        assert!(resident_writable(
+            page(1, 0x04) | 0b1110 | 1 << 15 | 0x3f << 16
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resident_writable_end_takes_touched_heap_pages_only() {
+        let fixed = Fixed::new();
+        let at = fixed.0 + 100;
+        let end = resident_writable_end(at);
+        assert_eq!(end, Some(fixed.end()), "the 8 touched pages, not the reserved rest");
+        assert!(resident_writable_end(0x10).is_none(), "the null page");
+        let code = resident_writable_end as *const () as usize as u64;
+        assert!(
+            resident_writable_end(code).is_none(),
+            "code is not writable"
+        );
+    }
+
+    /// A resident run answers from the thread's one run entry, not from a
+    /// region slot: walking many runs leaves the remembered regions alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_resident_run_takes_no_region_slot() {
+        let fixed = Fixed::new();
+        let (at, end) = (fixed.0, fixed.end());
+        REGIONS.with(|r| r.set(Regions::EMPTY));
+        RUN.with(|r| r.set((0, 0, 0)));
+        assert_eq!(writable_end(at), Some(end), "the 8 touched pages");
+        let (start, run_end, uses) = RUN.with(|r| r.get());
+        assert_eq!((start, run_end, uses), (at, end, REGION_USES));
+        assert!(
+            REGIONS.with(|r| r.get().slots.iter().all(|s| s.2 == 0)),
+            "no region slot taken"
+        );
+        // Asked again inside the run, the answer is the run's own, one use spent.
+        assert_eq!(writable_end(at + 64), Some(end));
+        assert_eq!(RUN.with(|r| r.get().2), REGION_USES - 1);
+        // Spent, it is asked again rather than trusted.
+        RUN.with(|r| r.set((start, end, 0)));
+        assert_eq!(writable_end(at), Some(end));
+        assert_eq!(RUN.with(|r| r.get().2), REGION_USES, "a fresh answer");
     }
 }

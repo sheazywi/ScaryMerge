@@ -131,6 +131,66 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
+    (
+        "look.tab.sm_performance",
+        &[
+            ("look.section.sm_cpu_scheduling", &["+sm_preload_threads", "+sm_subrender_workers"]),
+            ("look.section.sm_rasterization", &["+sm_vrs", "+sm_barrier_dedup", "+sm_scoped_copy_barrier"]),
+            ("look.section.sm_shader_cache", &["+sm_pipeline_blobs", "+sm_pipeline_blobs_memory_mb", "+sm_warm_manifest", "+sm_keep_drawn_pipelines"]),
+        ],
+    ),
+    (
+        "look.tab.sm_graphics",
+        &[
+            ("look.section.sm_reflections_and_lighting", &["+sm_gi_ultra_fix", "+sm_hair_tile_shadows", "+sm_view_slack"]),
+            ("look.section.sm_image_effects", &["+sm_no_aim_vignette", "+sm_no_lens_flare", "+sm_bypass_game_taa"]),
+            ("look.section.sm_ray_tracing", &["+sm_rt_struct_cache", "+sm_rt_struct_cache_mb", "+sm_rt_struct_cache_secs"]),
+        ],
+    ),
+    (
+        "look.tab.sm_reconstruction",
+        &[
+            ("look.section.sm_nvidia_dlss", &["+sm_native_dlaa", "+sm_dlss_preset", "+sm_dlss_rr_preset", "+sm_dlss_crop_padding", "+sm_dlss_jitter", "+sm_sharpen_mode"]),
+            ("look.section.sm_amd_fsr", &["+sm_fsr_version", "+sm_fsr_auto_exposure", "+sm_fsr_pre_exposure"]),
+            ("look.section.sm_frame_generation", &["+sm_fg_hudless"]),
+        ],
+    ),
+    (
+        "look.tab.sm_streaming",
+        &[
+            ("look.section.sm_vram_allocation", &["+sm_tex_block_mb", "+sm_card_reserve_mb", "+sm_kept_mips_mb", "+sm_alias_residency", "+sm_alias_share"]),
+            ("look.section.sm_descriptor_memory", &["+sm_views_table_trim", "+sm_views_table_keep", "+sm_views_table_spare", "+sm_layout_cache", "+sm_texture_at_cache"]),
+            ("look.section.sm_memory_pressure", &["+sm_mem_watch", "+sm_mem_trim_pct", "+sm_driver_cache_trim"]),
+        ],
+    ),
+    (
+        "look.tab.sm_storage",
+        &[
+            ("look.section.sm_directstorage", &["+sm_dstorage_workers", "+sm_dstorage_order", "+sm_dstorage_staging_mb", "+sm_inflate"]),
+            ("look.section.sm_decoded_data", &["+sm_dstorage_cache_gb", "+sm_dstorage_hit_direct", "+sm_dstorage_same"]),
+        ],
+    ),
+    (
+        "look.tab.sm_audio_and_input",
+        &[
+            ("look.section.sm_audio", &["+sm_audio_gain", "+sm_audio_buffer_ms", "+sm_audio_lock"]),
+            ("look.section.sm_mouse_and_camera", &["+sm_mouse_camera", "+sm_map_mouse"]),
+        ],
+    ),
+    (
+        "look.tab.sm_ultrawide",
+        &[
+            ("look.section.sm_vi_ultrawide_output", &["+uw_enabled", "+uw_auto_res", "+uw_borderless_fullscreen", "+uw_loading_art", "+uw_disable_upscaling"]),
+            ("look.section.sm_camera_and_hud", &["+uw_fov_scale", "+uw_hud_scale", "+uw_safezone_min_x", "+uw_safezone_min_y"]),
+        ],
+    ),
+    (
+        "look.tab.sm_diagnostics",
+        &[
+            ("look.section.sm_gpu_captures", &["+sm_pix_markers", "+sm_card_times"]),
+            ("look.section.sm_logging", &["+sm_memory_line", "+sm_dlss_log"]),
+        ],
+    ),
 ];
 
 /// The untested options' tabs, by their keys.
@@ -315,6 +375,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     && s.opts[o].env.is_none()
                 {
                     menu::change(s, o, None);
+                } else if let Item::Start(i) = *item
+                    && (super::extra::STARTS[i].key.starts_with("sm_")
+                        || super::extra::STARTS[i].store == super::extra::Store::Wide)
+                    && !super::extra::fixed(i)
+                    && super::extra::current(s, i) != 0
+                {
+                    super::extra::set(s, i, 0);
                 }
             }
             s.menu.look.ask_reset = false;
@@ -640,6 +707,8 @@ fn view(s: &State) -> View {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::current(s, i);
                     let fixed = super::extra::fixed(i);
+                    let pending = super::extra::pending(i, at);
+                    pending_any |= pending;
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
                     Line::Row {
@@ -648,7 +717,7 @@ fn view(s: &State) -> View {
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
-                        pending: false,
+                        pending,
                     }
                 }
                 Item::See => Line::Row {
@@ -778,6 +847,16 @@ fn view(s: &State) -> View {
             } else {
                 vec![t("look.console.next").to_owned()]
             };
+            if o.store == super::extra::Store::Wide {
+                notes.push(if super::extra::wide_installed() {
+                    "VI-Ultrawide / uw-options.ini"
+                } else {
+                    "Requires the optional VI-Ultrawide DLL beside larp.exe."
+                }.to_owned());
+            }
+            if o.key.starts_with("sm_") && !super::extra::fixed(i) {
+                notes.push(o.first.unwrap_or_default().to_owned());
+            }
             if super::extra::fixed(i) {
                 notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
@@ -1489,6 +1568,10 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The title and the tabs.
     c.text(geo.x(33.0), geo.y(45.0), &v.title, (TITLE_FACE, geo.px(37.0), 400), WHITE);
+    let page = format!("{:02} / {:02}", v.tab + 1, v.tabs.len());
+    let counter_font = (HEAD_FACE, geo.px(23.0), 700);
+    let counter_width = c.width(&page, counter_font);
+    c.text(geo.x(985.0) - counter_width, geo.y(45.0), &page, counter_font, IVORY);
     // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
     // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
     // What does not fit is hidden, faded out where it begins; the strip slides so the tab shown
@@ -1576,7 +1659,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
 
     // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.
-    let (top, bottom): (f32, f32) = (171.0, 850.0);
+    let (top, bottom): (f32, f32) = (145.0, 928.0);
     let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
     let mut y = top;
     for (i, l) in v.lines.iter().enumerate() {
@@ -1641,7 +1724,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
     // Where the row picked is in the list, under it at the left: "17 / 24".
     if counter.0 > 0 {
-        let (cf, cy) = ((BODY_FACE, geo.px(23.0), 400), geo.y(879.0));
+        let (cf, cy) = ((BODY_FACE, geo.px(23.0), 400), geo.y(958.0));
         let here = counter.0.to_string();
         let rest = format!("  /  {}", counter.1);
         c.text(geo.x(lx0), cy, &here, cf, WHITE);
@@ -1672,9 +1755,19 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
     if v.options.len() > 1 {
         hy += 18.0;
-        c.text(geo.x(hx0), geo.y(hy), &v.words.options, help_strong, WHITE);
+        let focus = v.choosing.or_else(|| v.options.iter().position(|(_, active)| *active)).unwrap_or(0);
+        // Keep long model and worker lists navigable, with space for restart and override notes.
+        let available = (950.0 - hy - 40.0 - 48.0 * v.notes.len() as f32).max(38.0);
+        let count = (available / 38.0).floor() as usize;
+        let first = focus.saturating_sub(count / 2).min(v.options.len().saturating_sub(count));
+        let caption = if v.options.len() > count {
+            format!("{}   {} / {}", v.words.options, focus + 1, v.options.len())
+        } else {
+            v.words.options.clone()
+        };
+        c.text(geo.x(hx0), geo.y(hy), &caption, help_strong, WHITE);
         hy += 40.0;
-        for (n, (o, current)) in v.options.iter().enumerate() {
+        for (n, (o, current)) in v.options.iter().enumerate().skip(first).take(count) {
             if hy > 960.0 {
                 break;
             }
@@ -1769,6 +1862,62 @@ mod tests {
                 .iter()
                 .any(|(_, items)| items.contains(&"*keyboard_driving"))
         );
+    }
+
+    #[test]
+    fn expanded_pages_render_and_persist() {
+        use super::super::{Opt, extra, file};
+        let dir = std::env::temp_dir().join(format!("scary-f10-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: file::File::parse(&file::default_text()),
+            opts: larp_game::settings::SETTINGS.iter()
+                .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let all = tabs(&s);
+        s.menu.look.row.resize(all.len(), 0);
+        let mut seen = std::collections::HashSet::new();
+        assert!(!menu::classic(&s));
+        for (n, tab) in all.iter().enumerate().filter(|(_, t)| t.name.starts_with("look.tab.sm_")) {
+            s.menu.look.tab = n;
+            for item in rows(tab) {
+                let Item::Start(i) = item else { panic!("expected a build option") };
+                let key = extra::STARTS[i].key;
+                assert!(seen.insert(key), "duplicate {key}");
+                for suffix in ["label", "about"] {
+                    assert!(larp_core::i18n::lookup(&format!("look.start.{key}.{suffix}")).is_some(), "{key}");
+                }
+            }
+            let v = view(&s);
+            let (w, h, px) = paint(&v, 1280, 720).unwrap();
+            assert_eq!(px.len(), (w * h) as usize);
+            if tab.name == "look.tab.sm_streaming"
+                && let Some(path) = std::env::var_os("SCARY_MENU_SHOT")
+            {
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for p in px { ppm.extend_from_slice(&p[..3]); }
+                std::fs::write(path, ppm).unwrap();
+            }
+        }
+        assert_eq!(seen.len(), 66);
+        let i = extra::start("sm_tex_block_mb").unwrap();
+        if !extra::fixed(i) {
+            extra::set(&mut s, i, 2);
+            assert!(extra::build_choices(&s.path).contains(&("LARP_TEX_BLOCK_MB", "streaming")));
+            assert!(extra::pending(i, 2));
+            extra::set(&mut s, i, 0);
+            assert!(!extra::build_choices(&s.path).iter().any(|v| v.0 == "LARP_TEX_BLOCK_MB"));
+        }
+        menu::switch_style(&mut s);
+        assert!(menu::classic(&s));
+        std::fs::remove_file(dir.join("menu_style.ini")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     fn sample(ask_reset: bool) -> View {

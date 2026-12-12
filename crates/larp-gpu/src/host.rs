@@ -7070,7 +7070,8 @@ pub(crate) fn settle_now(why: usize) {
     if !late() {
         return;
     }
-    let Some(host) = host() else {
+    // CPU fence waits cannot have pending flights before the device is published (VODKA 88d765f7).
+    let Some(host) = host_if_initialized() else {
         return;
     };
     let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
@@ -15069,6 +15070,7 @@ impl Meter {
             let line_frames = std::mem::take(&mut self.line_frames) as f64;
             self.intervals_line();
             #[cfg(feature = "diagnostics")]
+            #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
             tracing::debug!(
@@ -15195,7 +15197,8 @@ impl Meter {
             crate::reflex::line();
             crate::cardzones::report();
             crate::shadow::memory_line();
-            crate::descriptor::fill_line();
+            #[cfg(feature = "diagnostics")]
+            crate::descriptor::makings_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
@@ -15229,7 +15232,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | LarpCity {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
+        let text = format!(" | {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -16931,7 +16934,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("larp-dilih"),
+            w!("ScaryMerge"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

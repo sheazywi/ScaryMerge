@@ -484,6 +484,7 @@ fn run(mut w: Watch) {
         let before = w.ring.iter().rev().nth(1).map_or(s.acted, |p| p.acted);
         match w.press(&s) {
             Press::Hold(used) => {
+                crate::descriptor::give_back_table_spares();
                 LAST[L_TRIMS].fetch_add(1, Relaxed);
                 crate::cardmem::press(used);
                 tracing::info!(

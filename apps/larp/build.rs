@@ -178,7 +178,7 @@ fn compile(
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
-    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
+    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-enable-16bit-types", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
     if let Some(size) = heap_size {
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
@@ -264,7 +264,8 @@ fn replacements() {
     }
     files.sort();
     std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
-    let mut include = None;
+    // Compiler flag changes must invalidate previously compiled replacements.
+    let mut include = modified(&repo.join("apps/larp/build.rs"));
     shader_inputs(&shaders, &mut include);
     // The compiler is an input like an include: an output older than the
     // compiler is rebuilt, so a dxc update does not keep stale DXIL.

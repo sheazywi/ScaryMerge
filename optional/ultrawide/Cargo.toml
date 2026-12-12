@@ -1,0 +1,23 @@
+[package]
+name = "dxgi"
+license = "MIT"
+version = "0.1.11"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+miniz_oxide = "0.8" # the title's shaders are zlib packed (tiles.rs)
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
+# Drops the unused parts of std (sockets, process spawning): with them linked in, antivirus heuristics flagged the dll.
+lto = true
+codegen-units = 1
+
+[features]
+sitex = []
+vpad = [] # test builds only: the stand-in pad (UW_VPAD)

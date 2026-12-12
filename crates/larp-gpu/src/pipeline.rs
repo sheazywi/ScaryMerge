@@ -1055,6 +1055,7 @@ pub(crate) fn prepare_host() {
 /// (`blobs::end`), and the title's creations the lists on disk lack
 /// (`created::save`).
 pub fn save_pipeline_cache() {
+    crate::shader_cache::end();
     blobs::end();
     blobs::save_created();
 }

@@ -127,10 +127,32 @@ pub fn times() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
 }
 
+const PIX_EVENT_ANSI_VERSION: u32 = 1;
+
+fn pix_begin(list: &ID3D12GraphicsCommandList, name: &str) {
+    let mut buf = [0u8; 128];
+    let n = name.len().min(buf.len() - 1);
+    buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+    buf[n] = 0;
+    // SAFETY: `list` is an open command list and `buf` holds a NUL-terminated ANSI string.
+    unsafe { list.BeginEvent(PIX_EVENT_ANSI_VERSION, Some(buf.as_ptr().cast()), (n + 1) as u32) };
+}
+
+fn pix_end(list: &ID3D12GraphicsCommandList) {
+    // SAFETY: closes the matching `pix_begin` event on an open command list.
+    unsafe { list.EndEvent() };
+}
+
+
+fn pix_markers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_PIX_MARKERS"))
+}
+
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 fn on() -> bool {
-    larp_tracy::ON || times()
+    larp_tracy::ON || times() || pix_markers()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
@@ -195,6 +217,7 @@ struct Mark {
 
 #[derive(Default)]
 struct Marks {
+    pix_open: bool,
     stamps: Option<Stamps>,
     /// Mark `i` is at timestamp `i`.
     marks: Vec<Mark>,
@@ -233,6 +256,7 @@ impl OnList {
         self.key.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
+        m.pix_open = false;
         (m.on, m.closed, m.probed) = (false, 0, false);
     }
 }
@@ -310,6 +334,13 @@ fn marked(
 ) {
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
+    if pix_markers() {
+        if m.pix_open {
+            pix_end(list);
+        }
+        pix_begin(list, &name);
+        m.pix_open = true;
+    }
     if m.marks.is_empty() {
         m.on = times() || larp_tracy::connected();
         if m.on && m.stamps.is_none() {
@@ -344,6 +375,10 @@ pub(crate) fn close(list: &HostList) {
 /// [`close`] of `list`, whose marks are `zones`.
 fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     let mut m = zones.marks();
+    if m.pix_open {
+        pix_end(list);
+        m.pix_open = false;
+    }
     let count = m.marks.len() as u32;
     if !m.on || count == 0 {
         return;

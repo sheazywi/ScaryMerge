@@ -629,6 +629,9 @@ fn asked(most: usize) -> Option<usize> {
         let want = larp_hle::cpus::threads(larp_hle::cpus::Pool::Recording).min(most);
         return (want > BUILT).then_some(want);
     };
+    if text.trim().eq_ignore_ascii_case("auto") {
+        return (most > BUILT).then_some(most);
+    }
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,
         Ok(n) if (BUILT + 1..=most).contains(&n) => Some(n),

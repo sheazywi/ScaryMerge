@@ -36,7 +36,11 @@ pub fn run(
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
-    let settings = cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini");
+    let storage_path = cfg.data_dir.join(format!("{:08X}", title.id)).join("storage");
+    let settings = larp_hle::runtime::profile_settings(&storage_path);
+    if let Some(dir) = settings.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
     let keep_env = std::env::var_os("LARP_KEEP_GRAPHICS_PIPELINES");
     larp_hle::modules::d3d12x::configure_graphics_pipeline_residency(keep_graphics_pipelines(
@@ -187,6 +191,7 @@ pub fn run(
             at_start.map(|style| {
                 let label = match style {
                     Style::PlayStation => "PlayStation symbols",
+                    Style::Nintendo => "Nintendo labels",
                     Style::KeyCaps => "Keyboard key caps",
                 };
                 let pick: larp_game::prompts::hook::Pick = Box::new(move || Some(style));
@@ -262,6 +267,11 @@ pub fn run(
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
+    let image_size = image.info().size_of_image as usize;
+    // SAFETY: the image is mapped and no title threads are running yet.
+    unsafe { crate::gi_ultra::install(image.base(), image_size) };
+    crate::effects::install(image.base(), image_size);
+    crate::hair::install(image.base(), image_size);
     crate::hooks::constant_uploads(&hash, image.base());
     crate::tintfix::install(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
@@ -797,6 +807,9 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "playstation",
         "ps",
         "dualsense",
+        "nintendo",
+        "switch",
+        "switch-pro",
         "keys",
         "keycaps",
         "keyboard",
@@ -805,6 +818,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     ];
     match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
+        Some("nintendo" | "switch" | "switch-pro") => PromptsAsked::Forced(Style::Nintendo),
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
@@ -830,6 +844,7 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
             ControlsMode::Auto => "auto",
         },
         style = match style {
+            Some(larp_game::prompts::Style::Nintendo) => "Nintendo",
             Some(larp_game::prompts::Style::KeyCaps) => "key caps",
             Some(larp_game::prompts::Style::PlayStation) => "PlayStation",
             None => "Xbox",
@@ -893,6 +908,9 @@ mod prompt_style_tests {
         assert_eq!(prompts_asked(None), PromptsAsked::Auto, "unset");
         assert_eq!(asked("auto"), PromptsAsked::Auto);
         assert_eq!(asked("xbox"), PromptsAsked::Xbox);
+        for v in ["nintendo", "switch", "switch-pro"] {
+            assert_eq!(asked(v), PromptsAsked::Forced(Style::Nintendo), "{v:?}");
+        }
         for v in ["playstation", "ps", "dualsense", " PS "] {
             assert_eq!(asked(v), PromptsAsked::Forced(Style::PlayStation), "{v:?}");
         }
@@ -976,7 +994,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
-    let settings = storage.with_file_name("settings.ini");
+    let settings = larp_hle::runtime::profile_settings(&storage);
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
         ("controls", "LARP_CONTROLS", |v| match v {
@@ -986,6 +1004,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("prompts", "LARP_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
+            "nintendo" => Some("nintendo"),
             "playstation" => Some("playstation"),
             "keys" => Some("keys"),
             _ => None,
@@ -1075,6 +1094,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             _ => None,
         }),
     ];
+    for (var, to) in larp_hle::settings::build_choices(&settings) {
+        // SAFETY: same early startup phase as the existing menu choices below.
+        unsafe { std::env::set_var(var, to) };
+        larp_hle::settings::set_by_menu(var);
+        println!("settings       menu: {var}={to}");
+    }
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {
             continue;

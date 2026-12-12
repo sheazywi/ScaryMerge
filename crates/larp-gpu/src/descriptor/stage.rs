@@ -2870,3 +2870,15 @@ mod tests {
         );
     }
 }
+
+pub(super) fn per_frame(view: &View) -> bool {
+    let Some((start, end)) = range(view) else { return false };
+    with_mine(|m| {
+        m.begin();
+        within(&m.heap, start, end)
+    })
+}
+
+pub(crate) fn holds(i: u32, generation: u32) -> bool {
+    entry_made(i).is_some_and(|e| answers(e.key.load(Acquire), generation))
+}

@@ -1,4 +1,4 @@
-# Merge notes: larp-main + larp-dilih 1.2.3
+# ScaryMerge integration history
 
 This repository is the combination of two builds:
 
@@ -14,6 +14,74 @@ merging against a newer base would have silently deleted upstream changes.
 Policy chosen by the owner: **larp-main wins wherever both builds implement the same feature.
 DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
 to; both upstream push URLs are disabled.
+
+## ScaryMerge F10 build (2026-12-12)
+
+This is a selective source integration into the existing merged branch. The local
+refs under `refs/scary/` pin the inspected heads. The table lists the ports.
+
+| Source | Revision | Changes |
+|---|---|---|
+| [LARP](https://github.com/larpcity/larp) | a0e6829d | Core and PE updates, BCpack, loader fixes, input prompts, shader caching and 16-bit shader compilation |
+| [DropItLikeItsHot](https://github.com/RicerBoy/DropItLikeItsHot) | 5e3f1999 | Paged descriptor views, bitsets and spare page reclamation |
+| [VODKA](https://github.com/skuza-oss/vodka) | b4193766 | Native DLAA, tile scaling, CPU fence path, streaming texture blocks and shaders |
+| [Darner](https://git.gtahub.st/TrustNo1/Darner) | c956dc34 | Water tile readiness, lane pairs and automatic subrender worker selection |
+| [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) | a72b841e | Optional DXGI plug-in with F10 activation and settings. Legacy automatic EXE restoration removed |
+| [OceanDrive](https://oceanport.site/SpaYco/OceanDrive) | def49848 | Metadata cache, PIX labels and additional shaders |
+| [GimzzyLarp](https://git.gtahub.st/gimzzy/GimzzyLarp) | 01734681 | GI, reflections, vignette, flare, hair shadows and buffer view slack |
+
+The forks have conflicting implementations of the same shader translations and
+different runtime interfaces. The build keeps a single implementation per shader
+and retains the ScaryMerge launcher model. Alternate shader translators, VODKA
+Frame Warp and separate fork launchers remain outside this integration. FPS and
+headset compatibility require in-game testing.
+
+### Using F10
+
+Start `run/play-scary.bat`. The launcher shares the Steam profile and saves in
+`run/data`, uses `run/cache-scary` and writes `run/logs/scary-last.log`.
+Keep using the existing VR launcher for VR. The fullscreen menu is the default
+unless the profile explicitly chose classic. New controls use English text in
+all locales. The eight new tabs contain 66 options. Environment settings from a
+launcher take priority. Restart after changing startup options.
+
+Ultrawide adjustments default to off. To use automatic sizing, select Default
+for Display resolution, enable VI-Ultrawide under Ultrawide and restart.
+The nine plug-in choices live separately in `bin-scary/uw-options.ini`.
+Keep this file when moving builds or exporting a profile.
+
+### Building from this checkout in PowerShell
+
+The combined shader source pack is outside Git. To recreate it in a fresh directory,
+run `python scripts/scary-shaders.py ../larp-shaders-combined` with the pinned
+objects and the existing sibling larp-shaders/replace-hdr directory available.
+The pack's sources.txt records which fork supplied each program.
+
+```powershell
+$env:LARP_SHADERS_DIR = (Resolve-Path ../larp-shaders-combined).Path
+$env:CARGO_TARGET_DIR = Join-Path (Split-Path (Get-Location).Path) '_target'
+cargo build --release --locked -p larp
+Push-Location optional/ultrawide
+cargo build --release --locked
+Pop-Location
+.\scripts\stage-scary.ps1 -Game 'C:\path\to\game_scarlett_master.exe'
+```
+
+Staging uses the installed runtime dependencies in `run/bin` and requires fresh
+destination names to protect existing files.
+
+### Native60 performance profile
+
+After staging the regular build, run `.\scripts\stage-native60.ps1` once.
+Launch `run/play-native60.bat`. This uses the Series S profile, a 1280×720
+output with 1:1 render scale, no frame generation and reduced lighting, LOD,
+water and shadow settings. Some advanced title settings are experimental.
+The profile enables supported variable rate shading and keeps world-load
+pipelines when memory permits. It omits the optional Ultrawide proxy.
+
+The launcher shares game saves and the ScaryMerge cache. F10 changes are
+kept in `data/7952987A/native60` separately from the regular settings.
+A 60 FPS cap is a target. Only assess performance in gameplay after compilation.
 
 ## Fourth re-merge (2026-12-09)
 

@@ -97,12 +97,25 @@ fn block_for(asked: Option<&str>, budget: Option<u64>) -> u64 {
     }
 }
 
+// VODKA 88d765f7. Large blocks amortize driver allocations during streaming.
+fn streaming_block(figures: Option<crate::cardmem::Figures>) -> u64 {
+    match figures {
+        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => 128 << 20,
+        Some(_) => BLOCK_LOW_VRAM,
+        None => BLOCK,
+    }
+}
+
 static ACTIVE_BLOCK: OnceLock<u64> = OnceLock::new();
 
 /// The size of a heap of the pools' for this run ([`block_for`]).
 pub(crate) fn block(host: &crate::host::Host) -> u64 {
     *ACTIVE_BLOCK.get_or_init(|| {
-        block_for(std::env::var("LARP_TEX_BLOCK_MB").ok().as_deref(), host.video_memory().map(|[b, ..]| b))
+        let value = std::env::var("LARP_TEX_BLOCK_MB").ok();
+        if value.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("streaming")) {
+            return streaming_block(crate::cardmem::allocation_figures(host));
+        }
+        block_for(value.as_deref(), host.video_memory().map(|[b, ..]| b))
     })
 }
 
@@ -271,7 +284,21 @@ pub(crate) fn spare_cuts() -> u64 {
 
 #[cfg(test)]
 mod block_tests {
-    use super::{BLOCK, BLOCK_LOW_VRAM, block_for};
+    use super::{BLOCK, BLOCK_LOW_VRAM, block_for, streaming_block};
+
+    #[test]
+    fn streaming_heaps_require_both_budget_and_headroom() {
+        let size = |gb: u64, used: u64| streaming_block(Some(crate::cardmem::Figures {
+            system: 16 << 30,
+            budget: gb << 30,
+            used: used << 30,
+        }));
+        assert_eq!(size(8, 1), 128 << 20);
+        assert_eq!(size(8, 6), BLOCK_LOW_VRAM);
+        assert_eq!(size(5, 0), BLOCK_LOW_VRAM);
+        assert_eq!(size(6, 7), BLOCK_LOW_VRAM);
+        assert_eq!(streaming_block(None), BLOCK);
+    }
 
     #[test]
     fn the_heap_size_is_the_default_unless_asked() {

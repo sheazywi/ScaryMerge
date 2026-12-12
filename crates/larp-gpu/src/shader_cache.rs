@@ -15,9 +15,9 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use larp_pipeline::{Cache, Converter};
+use larp_pipeline::{Cache, CacheKey, Converter};
 use larp_shader::emit::{HostShader, StaticSampler, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
@@ -198,35 +198,28 @@ fn translation(
     }
 }
 
-/// The cache entry's converter: the build, host wave mode, diagnostics mark,
-/// rules and container in ([`KEYED`] bytes before the container), the encoded
-/// translation out. `ran` tells a miss from a hit.
-struct Translate<F> {
-    /// The converter's name: the translation or its quad mask variant.
-    id: &'static str,
-    translate: F,
-    ran: AtomicBool,
+pub(crate) fn end() {
+    if let Some(cache) = CACHE.get() {
+        cache.flush();
+    }
 }
 
-impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
+struct KeyConverter(&'static str);
+
+impl Converter for KeyConverter {
     fn id(&self) -> &'static str {
-        self.id
+        self.0
     }
+
     fn version(&self) -> u32 {
-        // Version 1 did not distinguish translations made for 32-lane hosts.
+        // Retain the merged VSH1 encoding and wave-width key.
         2
     }
-    fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
-        self.ran.store(true, Ordering::Relaxed);
-        let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
-        let _zone = larp_tracy::zone!("shader cache: encode");
-        Ok(encode(&shader))
+
+    fn convert(&self, _: &[u8]) -> anyhow::Result<Vec<u8>> {
+        unreachable!("translation is supplied to get_or_insert_with")
     }
 }
-
-/// The key's bytes before the container: the build, the host wave mode, the
-/// diagnostics mark and the rules.
-const KEYED: usize = 32 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
 /// build without the diagnostics feature does not make
@@ -244,36 +237,21 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
-    debug_assert_eq!(input.len(), KEYED + container.len());
-    let converter = Translate {
-        id,
-        translate,
-        ran: AtomicBool::new(false),
-    };
-    for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
-        let read = {
-            let _zone = larp_tracy::zone!("shader cache: read");
-            std::fs::read(&path).ok().and_then(|b| decode(&b))
-        };
-        if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::trace!(path = %path.display(), "shader cache: {what}");
-            return Ok(shader);
-        }
-        tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
-        let _ = std::fs::remove_file(&path);
-    }
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    let key = CacheKey::from_parts(
+        &KeyConverter(id),
+        &[build, &[u8::from(wave32)], &[u8::from(diagnostics)], rules, container],
+    );
+    let (shader, hit) = cache
+        .get_or_insert_with(&key, decode, || {
+            let shader = translate(container).map_err(anyhow::Error::msg)?;
+            let _zone = larp_tracy::zone!("shader cache: encode");
+            let bytes = encode(&shader);
+            Ok((shader, bytes))
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    let counter = if hit { &HITS } else { &MISSES };
+    counter.fetch_add(1, Ordering::Relaxed);
+    Ok(shader)
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";
@@ -528,11 +506,13 @@ fn page_boundary_shader_cache_replays_dispatch() {
     });
     assert_eq!(counts(), (before.0, before.1 + 1), "cold dispatch must translate");
 
+    cache.wait_for_writes_for_test();
     let cache = Cache::open(&dir).expect("reopen populated shader cache");
     page_boundary::resident_boundary_load(&host, |container| {
         lookup(&cache, container, |_| panic!("disk cache did not serve the translation"))
     });
     assert_eq!(counts(), (before.0 + 1, before.1 + 1), "warm dispatch must load from disk");
+    cache.wait_for_writes_for_test();
     std::fs::remove_dir_all(dir).expect("remove test shader cache");
 }
 
@@ -606,5 +586,6 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
 
     // Aux-only edit leaves both `build_digest` and `rules` unchanged: 0 misses.
     assert_eq!(run_pass(&base_rules), 0);
+    cache.wait_for_writes_for_test();
     std::fs::remove_dir_all(dir).expect("remove test scoped cache");
 }

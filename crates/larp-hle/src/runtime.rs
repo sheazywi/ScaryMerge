@@ -124,8 +124,33 @@ impl Title {
     /// The layer's settings file for the title (`crate::settings`): beside
     /// the saves.
     pub fn settings_file(&self) -> PathBuf {
-        self.storage.with_file_name("settings.ini")
+        profile_settings(&self.storage)
     }
+}
+
+/// Use a distinct F10 profile while keeping the same saved games and storage.
+/// Only the named profile is accepted, never a user-supplied path.
+pub fn profile_settings(storage: &std::path::Path) -> PathBuf {
+    let fast = std::env::var("LARP_PROFILE").as_deref() == Ok("native60");
+    settings_path_for(storage, fast)
+}
+
+fn settings_path_for(storage: &std::path::Path, fast: bool) -> PathBuf {
+    if fast {
+        storage.with_file_name("native60").join("settings.ini")
+    } else {
+        storage.with_file_name("settings.ini")
+    }
+}
+
+#[test]
+fn performance_profile_keeps_settings_and_menu_separate() {
+    let root = std::path::Path::new("title");
+    let storage = root.join("storage");
+    assert_eq!(settings_path_for(&storage, false), root.join("settings.ini"));
+    let profile = settings_path_for(&storage, true);
+    assert_eq!(profile, root.join("native60/settings.ini"));
+    assert_ne!(profile.with_file_name("menu_style.ini"), root.join("menu_style.ini"));
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)

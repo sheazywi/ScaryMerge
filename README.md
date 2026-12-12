@@ -1,4 +1,11 @@
-# LarpCity (`larp`)
+# ScaryMerge
+
+ScaryMerge combines selected features from seven LARP-related projects. See
+[merge notes](MERGE-NOTES.md) for source revisions, limitations and local build steps.
+Press F10 to configure the build. The optional Native60 profile targets 60 rendered
+frames per second at 1280×720 with frame generation disabled. Results vary by scene.
+
+## Upstream LarpCity (`larp`)
 
 [![CI](https://github.com/larpcity/larp/actions/workflows/ci.yml/badge.svg)](https://github.com/larpcity/larp/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/larpcity/larp?label=latest%20stable)](https://github.com/larpcity/larp/releases/latest)

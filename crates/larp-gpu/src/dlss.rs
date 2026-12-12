@@ -375,12 +375,31 @@ fn crop_grid_padding(render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
 }
 
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let config = taken();
+    scaled_size(width, height, f64::from(f32::from_bits(config as u32)), upscaler_of(config))
+}
+
+fn scaled_size(width: i32, height: i32, scale: f64, backend: u32) -> (i32, i32) {
+    // VODKA #807. Native DLAA needs the exact output rectangle.
+    // Scaled reflections still require complete 16-pixel tiles.
+    static NATIVE: OnceLock<bool> = OnceLock::new();
+    if backend == DLSS && scale == 1.0 && width > 0 && height > 0
+        && *NATIVE.get_or_init(|| larp_core::switch::on_by_default("LARP_NATIVE_DLAA"))
+    {
+        return (width, height);
+    }
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
     };
     (side(width), side(height))
+}
+
+#[test]
+fn reflection_tiles_and_native_dlaa() {
+    assert_eq!(scaled_size(3440, 1440, 0.58, DLSS), (2000, 832));
+    assert_eq!(scaled_size(1920, 1080, 1.0, DLSS), (1920, 1080));
+    assert_eq!(scaled_size(1920, 1080, 0.5, DLSS), (960, 544));
 }
 
 // FidelityFX API constants (`ffx_api.h`, `ffx_upscale.h`).
