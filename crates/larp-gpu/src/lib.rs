@@ -15,11 +15,35 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+/// `println!` and `eprintln!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. (Tests
+/// keep the standard ones, whose lines the test harness captures.)
+#[cfg(not(test))]
+macro_rules! println {
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+// (In some builds only the tests say a line to the standard error.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+
 mod submitzones;
 pub mod framewaits;
 pub mod tonemap;
 #[cfg(feature = "aftermath")]
 mod aftermath;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod affinity;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use affinity::set_preload_cores;
 mod allocators;
 mod askwhy;
 mod texheap;
@@ -32,15 +56,11 @@ mod heaps;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
-mod drivercache;
-mod memline;
-mod memwatch;
-#[cfg_attr(feature = "diagnostics", allow(dead_code))]
-mod heapcount;
-/// The release build's counting allocator, for the binary to wrap its own in.
-pub use heapcount::Counted as HeapCounted;
+mod vkqueue;
 mod poolheap;
+mod placedrt;
 mod ownedslab;
+mod copyheaps;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -72,7 +92,7 @@ mod fsrfg;
 mod xefg;
 pub mod capture;
 pub mod console;
-pub mod cpus;
+pub mod antilag;
 pub mod copyback;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
@@ -107,18 +127,22 @@ mod fillclose;
 mod formatviews;
 mod halves;
 pub mod hdr;
+pub mod hwinfo;
+pub(crate) mod hudless;
 mod host;
 pub(crate) mod hudless;
 mod mvfg;
 mod hostcaps;
 pub mod nvapi;
 mod indirect;
+mod mesh_rest;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;
 pub mod overlay;
 mod output_mode;
+mod cullfirst;
 pub mod pipeline;
 mod primitive;
 pub mod query;
@@ -136,6 +160,7 @@ pub mod root;
 pub mod rootsize;
 mod rt;
 mod sampler;
+mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -156,7 +181,7 @@ mod cullfirst;
 mod pickwatch;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
-mod tdr;
+pub mod tdr;
 mod texture;
 mod titleviews;
 mod vrs;
@@ -173,12 +198,19 @@ mod writers;
 
 pub use stall::our_wait_open;
 pub use host::{
-    WindowMessageHandler, alt_enter, dispatch_presenter_message, on_alt_enter, on_every_report,
-    on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
+    WindowMessageHandler, alt_enter, device_removed, dispatch_presenter_message, erase_background,
+    forget_title_window, is_noted_title_window, is_title_window, log_removal_context,
+    note_title_window, on_alt_enter, on_every_report, on_failure, on_frame_thread,
+    on_presenter_message, on_report, on_wine, presentation_hwnd, set_borderless, window_destroyed,
 };
-pub use output_mode::{set_default_present_cap, set_present_size};
+pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
+
+#[doc(hidden)]
+pub fn manifest_pipeline_sources() -> &'static [(&'static str, &'static str)] {
+    pipeline::PIPELINE_SOURCES
+}
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,
 /// timed with our own memory-map calls in diagnostics builds.
@@ -245,10 +277,14 @@ pub use watch::{
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
 
-/// A switch that is on unless its variable is `0` (the DILIH ports' `LARP_*`
-/// switches, on by default).
-pub(crate) fn switch_on(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| v.trim() != "0")
+#[cfg(windows)]
+pub fn host_is_uma() -> bool {
+    host::is_uma_if_ready()
+}
+
+#[cfg(not(windows))]
+pub fn host_is_uma() -> bool {
+    false
 }
 
 pub mod hud_layout;

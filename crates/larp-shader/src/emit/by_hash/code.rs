@@ -750,64 +750,32 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             // 1d8 s_nop 0
         ],
     },
-    // TV_GenerateTiles (#1aa247ed3653b616), the water's tile lists: dark blocks on the water.
-    // Each of its two tile-list allocations (`buffer_atomic_add` of the counter buffer's
-    // dwords 0 and 8) elects one lane (`v_cmpx_eq_i32 exec, s14, v6` with s14 the first lane of
-    // EXEC), adds the lane count (`s_bcnt1_i32_b64`) and hands each lane base + its rank
-    // (`v_readfirstlane_b32` and `v_mbcnt`). On a host of 32-lane waves the lanes of one console
-    // wave reach the allocation on different loop passes: a part without the elected lane takes
-    // slots another part reserved, so tiles are overwritten and lose their light. Here every
-    // lane takes its own slot: no election, an add of 1, and the atomic's own result as its
-    // slot (base 0, rank the result). The rest is the title's code; the stretches keep their
-    // lengths (an 8-byte `v_mbcnt` becomes `v_mov_b32` and `s_nop`), so no branch moves.
-    Code {
-        len: 2112,
-        fnv: 0x377a_8d97_4fb8_631f,
-        from: 0x6c8,
-        to: 0x700,
-        every_host: false,
+    // CS_GenerateRayCoords (022eb4531da1421b) emits a 2x2 block of fog
+    // reconstruction tiles per group. The final group can extend one tile
+    // past the visible grid on either axis. Padding must never take a slot
+    // from either compacted list. Use the same dimensions as the list stride.
+    // A 16384x16384 D3D12 fog image has at most 2048x2048 8x8 tiles,
+    // so even two lists of width*height entries fit signed 32-bit indices.
+    // Keep the last instruction at its original offset: the code is followed
+    // by a PC-relative lookup table read during the preceding texture work.
+    Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x708, to: 0x718,
         words: &[
-            0xBF80_0000, // 6c8 s_nop 0 (v_cmpx_eq_i32 exec, s14, v6: the election)
-            0xBF88_0005, // 6cc s_cbranch_execz
-            0xBE82_0381, // 6d0 s_mov_b32 s2, 1 (s_bcnt1_i32_b64 s2, s[2:3])
-            0x7E0A_0202, // 6d4 v_mov_b32 v5, s2
-            0xBF80_0000, // 6d8 s_nop 0
-            0xE0C8_4000, // 6dc buffer_atomic_add v5, off, s[36:39], 0 glc (dword 0)
-            0x8009_0500, // 6e0
-            0xBEFE_040C, // 6e4 s_mov_b64 exec, s[12:13]
-            0x7E0C_0280, // 6e8 v_mov_b32 v6, 0 (v_mbcnt_lo_u32_b32 v6, exec_lo, 0)
-            0xBF80_0000, // 6ec s_nop 0
-            0xBF8C_3F70, // 6f0 s_waitcnt vmcnt(0)
-            0xBE82_0380, // 6f4 s_mov_b32 s2, 0 (v_readfirstlane_b32 s2, v5)
-            0x7E0A_0305, // 6f8 v_mov_b32 v5, v5 (v_mbcnt_hi_u32_b32 v5, exec_hi, v6)
-            // 6fc s_nop 0; 700 v_add_nc_u32 v5, s2, v5: the lane's own slot
+            0xBF88_002A,              // s_cbranch_execz 0x7b4 (same exit, after the last barrier)
+            0xF424_0318, 0xFA00_0B90, // s_buffer_load_dwordx2 s[12:13], s[48:51], 0xb90
+            0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
         ],
     },
-    // TV_GenerateTiles' second allocation (dword 8): see the first.
-    Code {
-        len: 2112,
-        fnv: 0x377a_8d97_4fb8_631f,
-        from: 0x72c,
-        to: 0x76c,
-        every_host: false,
+    Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x750, to: 0x75c,
+        words: include!("fog_tile_bounds.rs"),
+    },
+    Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x76c, to: 0x780,
         words: &[
-            0xBF80_0000, // 72c s_nop 0 (v_cmpx_eq_i32 exec, s14, v6: the election)
-            0xBF88_0005, // 730 s_cbranch_execz
-            0xBE82_0381, // 734 s_mov_b32 s2, 1 (s_bcnt1_i32_b64 s2, s[2:3])
-            0x7E0A_0202, // 738 v_mov_b32 v5, s2
-            0xBF80_0000, // 73c s_nop 0
-            0xE0C8_4020, // 740 buffer_atomic_add v5, off, s[36:39], 0 offset:32 glc (dword 8)
-            0x8009_0500, // 744
-            0xBEFE_040C, // 748 s_mov_b64 exec, s[12:13]
-            0xF420_008E, // 74c s_buffer_load_dword s2, s[28:31], 0xbc
-            0xFA00_00BC, // 750
-            0x7E0C_0280, // 754 v_mov_b32 v6, 0 (v_mbcnt_lo_u32_b32 v6, exec_lo, 0)
-            0xBF80_0000, // 758 s_nop 0
-            0xBF8C_3F70, // 75c s_waitcnt vmcnt(0)
-            0xBE83_0380, // 760 s_mov_b32 s3, 0 (v_readfirstlane_b32 s3, v5)
-            0x7E0A_0305, // 764 v_mov_b32 v5, v5 (v_mbcnt_hi_u32_b32 v5, exec_hi, v6)
-            // 768 s_nop 0; 76c v_add_nc_u32 v5, s3, v5: the lane's own slot
+            0xD501_0002, 0x0011_0081, // v_cndmask_b32 v2, 1, 0, s4 (fold the list-select XOR)
+            0xD76F_0000, 0x0415_2100, // v_lshl_or_b32 v0, v0, 16, v5 (pack x:y)
+            0x7E02_0280,              // v_mov_b32 v1, 0 (unused output channel)
         ],
     },
+    Code { len: 2240, fnv: 0x344d95a200f626b7, every_host: true, from: 0x798, to: 0x79c,
+        words: &[0x9304_0D0C] }, // s_mul_i32 s4, s12, s13 (the list stride)
 ]
 }

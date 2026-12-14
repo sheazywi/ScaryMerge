@@ -28,25 +28,50 @@ macro_rules! assert_layout {
     }};
 }
 
-pub mod exitgame;
+/// `println!` and `eprintln!` for this crate, over `larp_core::out`: the
+/// standard ones panic when the write fails (a closed pipe, a full disk),
+/// which from a hook the title calls ends the game. Defined before the
+/// modules, so every one of them says its lines through these. (Tests
+/// keep the standard ones, whose lines the test harness captures.)
+#[cfg(not(test))]
+macro_rules! println {
+    ($($line:tt)*) => {
+        ::larp_core::out::stdout(format_args!($($line)*))
+    };
+}
+// (In some builds only the tests say a line to the standard error.)
+#[cfg(not(test))]
+#[allow(unused_macros)]
+macro_rules! eprintln {
+    ($($line:tt)*) => {
+        ::larp_core::out::stderr(format_args!($($line)*))
+    };
+}
+
+mod achievements;
 pub mod firstperson;
+pub mod fov;
 mod host;
-/// Panic catch around our part of a hook (cnf-extras; used by `recguard`).
-pub mod hookguard;
+pub mod mousehook;
+pub mod screenfx;
 pub mod modules;
 pub mod mousehook;
 pub mod mapmouse;
 pub mod inputnames;
 mod registry;
+pub mod playtime;
 pub mod rainrange;
-/// `LARP_RECSET_GUARD=report|1` (cnf-extras): the record-set 16-bit overflow guard.
-pub mod recguard;
+pub mod namehash;
 pub mod runtime;
+pub mod mapmouse;
+pub mod memcheck;
+pub mod scriptevents;
 pub mod settings;
-/// `LARP_FEED_ON_STALL=report|1` (cnf-extras): the title's watchdog fed while a wait of ours is open.
-pub mod stallfeed;
+pub mod inputrules;
+pub mod weather;
 pub mod spatial_fallback;
 pub mod vehicle;
+pub mod actionnames;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
@@ -64,8 +89,9 @@ pub use larp_gpu::console;
 pub use larp_gpu::cpus;
 pub use larp_gpu::copyback;
 pub use larp_gpu::descriptor::translate_as_host;
+pub use larp_gpu::on_wine;
 pub use larp_gpu::reflex;
-pub use larp_gpu::vendor;
+pub use larp_gpu::antilag;
 pub use larp_gpu::{fence::wait_on_address, opt_fence_wait};
 pub use modules::xmem::alias_pool_pages;
 pub use larp_gpu::title_wc_heap;

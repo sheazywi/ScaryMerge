@@ -161,6 +161,47 @@ pub fn open(base: usize, len: usize) {
     );
 }
 
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12 and a private pieces reservation"]
+    fn a_lookup_must_fit_the_backing_buffer_even_inside_one_slot() {
+        const CHILD: &str = "LARP_TEST_PIECE_BUFFER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+                .args([
+                    "--exact",
+                    "pieces::lookup_tests::a_lookup_must_fit_the_backing_buffer_even_inside_one_slot",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("the test binary started again");
+            let report = String::from_utf8_lossy(&out.stdout);
+            eprint!("{}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && report.contains("test result: ok. 1 passed;"), "{report}");
+            return;
+        }
+        if crate::host::host().is_none() {
+            eprintln!("skipped: no compatible D3D12 device");
+            return;
+        }
+        let base = 0x7000_0000u64;
+        let bytes = 64 << 10;
+        open(base as usize, LARGE as usize);
+        let mut table = State::default();
+        assert_eq!(table.new_buffer(1, bytes, false), Some(0));
+        let last = base + bytes - 16;
+        let copy = crate::shadow::find(last, 16).expect("a view ending at the buffer boundary");
+        assert_eq!(copy.span(), (base, bytes));
+        assert!(crate::shadow::find(last, 17).is_none());
+        assert!(crate::shadow::find(base + bytes, 1).is_none());
+    }
+}
+
 /// The address range could not be reserved: no buffer gets a piece (said).
 pub fn not_reserved(len: usize) {
     tracing::warn!(
@@ -175,6 +216,13 @@ pub fn holds(at: u64, len: u64) -> bool {
     let _ = len;
     let (base, size) = (RANGE[0].load(Relaxed), RANGE[1].load(Relaxed));
     at.wrapping_sub(base) < size
+}
+
+/// Whether the watch `[start, end)` touches the synthetic address
+/// reservation. A watch can start below it, unlike an address passed to `answer`.
+pub(crate) fn meets_reservation(start: u64, end: u64) -> bool {
+    let (base, size) = (RANGE[0].load(Relaxed), RANGE[1].load(Relaxed));
+    start < end && size != 0 && end > base && (start < base || start - base < size)
 }
 
 /// The classes of buffer objects a piece is counted by: the vtables of a
@@ -1053,19 +1101,48 @@ const READERS: [&str; 6] = ["fills", "constant views", "rectangles", "vertex hea
 /// where a program was declared to write the piece: its bytes on the card
 /// are not the system copy's), else `at`.
 pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
+    readable_piece(at, len, reader).0
+}
+
+/// The identity behind a system address recorded for a later CPU read.
+#[derive(Clone, Copy)]
+pub(crate) struct PieceRead {
+    base: u64,
+    id: u64,
+}
+
+impl PieceRead {
+    /// Leases the recorded bytes for the copy only. The pager calls
+    /// [`released`] under its own lock before returning even a single slot.
+    /// The copy must not take the pager lock or wait for a mapping change.
+    pub(crate) fn with_source<T>(self, from: usize, len: usize, copy: impl FnOnce() -> Option<T>) -> Option<T> {
+        let g = state();
+        let p = g.as_ref()?.pieces.get(&self.base)?;
+        // The aligned GPU allocation can extend past the actual system copy.
+        if p.id != self.id || from.checked_sub(p.system)?.checked_add(len)? > p.used {
+            return None;
+        }
+        let result = copy();
+        drop(g);
+        result
+    }
+}
+
+/// Like [`readable`], also recording the piece identity in the same lookup.
+pub(crate) fn readable_piece(at: u64, len: u64, reader: Reader) -> (u64, Option<PieceRead>) {
     if !holds(at, len) {
-        return at;
+        return (at, None);
     }
     let g = state();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
-        return at;
+        return (at, None);
     };
     add(READS + reader as usize, 1);
     if p.written {
         add(READS_WRITTEN + reader as usize, 1);
     }
-    p.system as u64 + (at - a)
+    (p.system as u64 + (at - a), Some(PieceRead { base: *a, id: p.id }))
 }
 
 /// [`readable`] for a piece no program was declared to write: None for
@@ -1607,485 +1684,101 @@ pub(crate) fn report(frames: f64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
-    use std::ffi::c_void;
-    use std::sync::atomic::AtomicU32;
-    use std::time::{Duration, Instant};
-    use windows::core::{GUID, HRESULT, Interface as _};
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) const ADDRESS: u64 = 1 << 46;
+    static LOCK: Mutex<()> = Mutex::new(());
 
-    #[repr(transparent)]
-    struct SyncVtbl([*const c_void; 3]);
-    // SAFETY: function pointers in the static COM vtable are immutable and thread-safe.
-    unsafe impl Sync for SyncVtbl {}
-
-    #[repr(C)]
-    struct DummyComResource {
-        vtbl: *const [*const c_void; 3],
-        refs: AtomicU32,
+    /// A single piece address with real release indexing, without a GPU upload.
+    pub(crate) struct PieceRange {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        #[cfg(feature = "diagnostics")]
+        gone: u64,
     }
 
-    unsafe extern "system" fn dummy_qi(
-        _this: *mut c_void,
-        _iid: *const GUID,
-        out: *mut *mut c_void,
-    ) -> HRESULT {
-        if !out.is_null() {
-            // SAFETY: caller supplied a writable out pointer per COM contract.
-            unsafe { *out = std::ptr::null_mut() };
-        }
-        HRESULT(-2147467262i32) // E_NOINTERFACE
-    }
-
-    unsafe extern "system" fn dummy_add_ref(this: *mut c_void) -> u32 {
-        // SAFETY: `this` is a live `DummyComResource` allocation.
-        let obj = unsafe { &*this.cast::<DummyComResource>() };
-        obj.refs.fetch_add(1, Relaxed) + 1
-    }
-
-    unsafe extern "system" fn dummy_release(this: *mut c_void) -> u32 {
-        // SAFETY: `this` is a live `DummyComResource` allocation.
-        let prev = unsafe { &*this.cast::<DummyComResource>() }
-            .refs
-            .fetch_sub(1, Ordering::Release);
-        if prev == 1 {
-            std::sync::atomic::fence(Ordering::Acquire);
-            // SAFETY: last reference dropped; reclaim `Box::into_raw` allocation.
-            drop(unsafe { Box::from_raw(this.cast::<DummyComResource>()) });
-        }
-        prev - 1
-    }
-
-    static DUMMY_VTBL: SyncVtbl = SyncVtbl([
-        dummy_qi as *const c_void,
-        dummy_add_ref as *const c_void,
-        dummy_release as *const c_void,
-    ]);
-
-    fn dummy_resource() -> ID3D12Resource {
-        let ptr = Box::into_raw(Box::new(DummyComResource {
-            vtbl: &DUMMY_VTBL.0,
-            refs: AtomicU32::new(1),
-        }));
-        // SAFETY: `DummyComResource` begins with a valid `IUnknown` vtable and refcount 1.
-        unsafe { ID3D12Resource::from_raw(ptr.cast()) }
-    }
-
-    struct StateResetGuard;
-
-    impl StateResetGuard {
-        fn new() -> Self {
-            Self::reset();
-            Self
+    impl PieceRange {
+        pub(crate) fn new() -> Self {
+            let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(RANGE[1].load(Relaxed), 0);
+            assert!(state().is_none());
+            RANGE[0].store(ADDRESS, Relaxed);
+            RANGE[1].store(UNIT, Relaxed);
+            Self {
+                _lock: lock,
+                #[cfg(feature = "diagnostics")]
+                gone: FRAME[RECTS_GONE].load(Relaxed),
+            }
         }
 
-        fn reset() {
-            *state() = None;
-            HAS_COPIES.store(false, Ordering::Release);
-            NEXT_REST.store(u64::MAX, Ordering::Release);
-            RANGE[0].store(0, Relaxed);
-            RANGE[1].store(0, Relaxed);
-        }
-    }
-
-    impl Drop for StateResetGuard {
-        fn drop(&mut self) {
-            Self::reset();
-        }
-    }
-
-    fn seed_large_piece(
-        s: &mut State,
-        base: u64,
-        slot: u32,
-        piece_units: u32,
-        piece_id: u64,
-        system: usize,
-        object: usize,
-    ) -> (u64, ID3D12Resource) {
-        RANGE[0].store(base, Relaxed);
-        RANGE[1].store(LARGE * 2, Relaxed);
-        s.taken = vec![true, false];
-        let resource = dummy_resource();
-        let mut free = BTreeMap::from([(0, UNITS)]);
-        let first = take_units(&mut free, piece_units).expect("free units");
-        assert_eq!(first, 0);
-        s.buffers.insert(
-            slot,
-            Buffer {
-                resource: resource.clone(),
-                slots: 1,
-                free: Some(free),
-                sparse: None,
-            },
-        );
-        let offset = u64::from(first) * UNIT;
-        let len = u64::from(piece_units) * UNIT;
-        let address = slot_address(slot) + offset;
-        s.pieces.insert(
-            address,
-            Piece {
-                id: piece_id,
-                slot,
-                offset,
+        pub(crate) fn place(&self, bytes: &[u8]) {
+            assert!(!bytes.is_empty());
+            let len = (bytes.len() as u64).next_multiple_of(UNIT);
+            RANGE[1].store(len, Relaxed);
+            let system = bytes.as_ptr() as usize;
+            let mut g = state();
+            let s = g.get_or_insert_with(State::default);
+            s.next_id += 1;
+            let piece = Piece {
+                id: s.next_id,
+                slot: 0,
+                offset: 0,
                 len,
                 system,
-                used: len as usize,
-                object,
+                used: bytes.len(),
+                object: 0,
                 bind: 0,
-                kind: Kind::Placed,
+                kind: Kind::Other,
                 written: false,
                 span: None,
                 #[cfg(feature = "diagnostics")]
                 bound: false,
-            },
-        );
-        s.by_object.insert(object, address);
-        (address, resource)
-    }
-
-    #[test]
-    fn release_purges_pending_copy_notifies_waiter_and_prevents_take_into_settled_units() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _reset = StateResetGuard::new();
-
-        let (address, buf_res) = {
-            let mut g = state();
-            let s = g.get_or_insert_with(State::default);
-            let (address, buf_res) = seed_large_piece(s, 0x1_0000_0000, 0, 4, 1, 0x2000_0000, 0x3000_0000);
-            s.copies.push(PendingCopy {
-                address,
-                id: 1,
-                copy: crate::host::CopyUp {
-                    class: crate::host::CopyClass::Pieces,
-                    to: buf_res.clone(),
-                    from: dummy_resource(),
-                    offset: 0,
-                    at: 0,
-                    len: MOST,
-                },
-            });
-            s.bytes = MOST;
-            HAS_COPIES.store(true, Ordering::Release);
-            (address, buf_res)
-        };
-
-        // Start a waiter that must block on `DRAINED` because `s.bytes + UNIT > MOST`.
-        let entered = Arc::new(AtomicBool::new(false));
-        let entered_w = entered.clone();
-        let waiter = std::thread::spawn(move || {
-            let started_at = Instant::now();
-            entered_w.store(true, Ordering::Release);
-            wait_for_room(UNIT);
-            started_at.elapsed()
-        });
-
-        while !entered.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        // Give the waiter thread a moment to acquire `STATE` and block in `DRAINED.wait_timeout`.
-        std::thread::sleep(Duration::from_millis(25));
-
-        {
-            let mut g = state();
-            let s = g.as_mut().expect("state initialized");
-            // Calling `State::release` directly must purge the stale `PendingCopy`,
-            // decrement `bytes`, clear `HAS_COPIES`, and wake `DRAINED` immediately.
-            s.release(address);
-            assert!(s.copies.is_empty(), "stale PendingCopy must be purged on release");
-            assert!(!HAS_COPIES.load(Ordering::Acquire), "HAS_COPIES must be cleared when copies become empty");
-            // `wait_for_room` has not added `UNIT` yet until it reacquires `STATE`.
-            assert_eq!(s.bytes, 0, "removed_bytes must be subtracted from State::bytes");
-        }
-
-        let elapsed = waiter.join().expect("waiter thread completes");
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "waiter should wake from DRAINED.notify_all() well before the 1s timeout (took {elapsed:?})"
-        );
-
-        // `take()` settles the released units without emitting a `CopyUp` into them.
-        let taken = take();
-        assert!(taken.is_empty(), "take() must not emit a CopyUp for a released piece");
-        {
-            let g = state();
-            let s = g.as_ref().expect("state initialized");
-            assert_eq!(s.bytes, UNIT, "only the woken waiter's reservation should remain");
-            assert!(s.resting.is_empty(), "units released at finished submission must settle");
-            let free = s.buffers.get(&0).and_then(|b| b.free.as_ref()).expect("large buffer free map");
-            assert_eq!(free, &BTreeMap::from([(0, UNITS)]), "settled units must be coalesced back");
-        }
-        drop(buf_res);
-    }
-
-    #[test]
-    fn release_after_take_keeps_rest_units_until_taking_submission_finishes() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _reset = StateResetGuard::new();
-
-        let address = {
-            let mut g = state();
-            let s = g.get_or_insert_with(State::default);
-            let (address, buf_res) = seed_large_piece(s, 0x1_0000_0000, 0, 8, 1, 0x2000_0000, 0x3000_0000);
-            s.copies.push(PendingCopy {
-                address,
-                id: 1,
-                copy: crate::host::CopyUp {
-                    class: crate::host::CopyClass::Pieces,
-                    to: buf_res,
-                    from: dummy_resource(),
-                    offset: 0,
-                    at: 0,
-                    len: 1024,
-                },
-            });
-            s.bytes = 1024;
-            HAS_COPIES.store(true, Ordering::Release);
-            address
-        };
-
-        // Submission 10 starts while submission 9 has finished: `take_at(9)` drains the `CopyUp`.
-        let taken = take_at(9);
-        assert_eq!(taken.len(), 1);
-        assert_eq!(taken[0].len, 1024);
-        assert!(!HAS_COPIES.load(Ordering::Acquire));
-
-        {
-            let mut g = state();
-            let s = g.as_mut().expect("state initialized");
-            assert_eq!(s.bytes, 0);
-
-            // Title releases the piece while submission 10 (which took its `CopyUp`) is still running.
-            s.release_at(address, 10);
-            assert_eq!(NEXT_REST.load(Ordering::Acquire), 10);
-
-            // Before submission 10 finishes (`FINISHED = 9 < 10`), `Rest::Units` must remain resting.
-            let settled_early = s.settle_at(9);
-            assert!(settled_early.is_empty());
-            assert_eq!(s.resting.len(), 1, "Rest::Units must stay resting until submission 10 finishes");
-            let free = s.buffers.get(&0).and_then(|b| b.free.as_ref()).expect("free map");
-            assert_eq!(free, &BTreeMap::from([(8, UNITS - 8)]), "units must not be freed early");
-
-            // Once submission 10 finishes (`FINISHED = 10 >= 10`), `settle_at(10)` frees the units.
-            let settled_done = s.settle_at(10);
-            assert!(settled_done.is_empty());
-            assert!(s.resting.is_empty());
-            assert_eq!(NEXT_REST.load(Ordering::Acquire), u64::MAX);
-            let free = s.buffers.get(&0).and_then(|b| b.free.as_ref()).expect("free map");
-            assert_eq!(free, &BTreeMap::from([(0, UNITS)]), "units must be freed once FINISHED >= started");
-        }
-    }
-
-    #[test]
-    fn go_up_aborted_after_read_decrements_bytes_and_notifies_waiter() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _reset = StateResetGuard::new();
-
-        {
-            let mut g = state();
-            let s = g.get_or_insert_with(State::default);
-            // Simulate an in-flight `go_up` holding `MOST` reserved bytes before `finish_go_up`.
-            s.bytes = MOST;
-        }
-
-        let entered = Arc::new(AtomicBool::new(false));
-        let entered_w = entered.clone();
-        let waiter = std::thread::spawn(move || {
-            let started_at = Instant::now();
-            entered_w.store(true, Ordering::Release);
-            wait_for_room(UNIT);
-            started_at.elapsed()
-        });
-
-        while !entered.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        std::thread::sleep(Duration::from_millis(25));
-
-        // Piece was released while `go_up` was reading title memory: `finish_go_up` aborts,
-        // decrements `s.bytes`, and wakes `DRAINED`.
-        finish_go_up(0x1_0000_0000, 42, MOST as usize, 0, dummy_resource(), 0);
-
-        let elapsed = waiter.join().expect("waiter thread completes");
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "waiter should wake immediately when aborted go_up releases bytes (took {elapsed:?})"
-        );
-
-        let g = state();
-        let s = g.as_ref().expect("state initialized");
-        assert!(s.copies.is_empty());
-        assert!(!HAS_COPIES.load(Ordering::Acquire));
-        assert_eq!(s.bytes, UNIT);
-    }
-
-    #[test]
-    fn concurrent_go_up_release_take_and_settle_preserve_bytes_and_never_emit_stale_copies() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _reset = StateResetGuard::new();
-
-        let base = 0x1_0000_0000u64;
-        let buf_res = {
-            let mut g = state();
-            let s = g.get_or_insert_with(State::default);
-            RANGE[0].store(base, Relaxed);
-            RANGE[1].store(LARGE * 2, Relaxed);
-            s.taken = vec![true, false];
-            let res = dummy_resource();
-            s.buffers.insert(
-                0,
-                Buffer {
-                    resource: res.clone(),
-                    slots: 1,
-                    free: Some(BTreeMap::from([(0, UNITS)])),
-                    sparse: None,
-                },
-            );
-            res
-        };
-
-        let stop_releasers = Arc::new(AtomicBool::new(false));
-        let current_submission = Arc::new(AtomicU64::new(1));
-        let upload_chunk = 32 * 1024 * 1024usize; // 32 MiB: 8 concurrent uploads hit MOST (256 MiB).
-
-        // 3 producer threads: allocate piece units, wait for upload budget, then finish_go_up.
-        let mut producers = Vec::new();
-        for t in 0..3u64 {
-            let buf_res = buf_res.clone();
-            producers.push(std::thread::spawn(move || {
-                for i in 0..48u64 {
-                    let (address, id) = {
-                        let mut g = state();
-                        let s = g.as_mut().expect("state initialized");
-                        let (slot, offset, span) = s.room(4 * UNIT).expect("room for 4-unit piece");
-                        assert_eq!(slot, 0);
-                        let address = slot_address(slot) + offset;
-                        s.next_id += 1;
-                        let id = s.next_id;
-                        s.pieces.insert(
-                            address,
-                            Piece {
-                                id,
-                                slot,
-                                offset,
-                                len: 4 * UNIT,
-                                system: (0x2000_0000 + ((t * 100 + i) * 4 * UNIT)) as usize,
-                                used: (4 * UNIT) as usize,
-                                object: (0x3000_0000 + t * 100 + i) as usize,
-                                bind: 0,
-                                kind: Kind::Placed,
-                                written: false,
-                                span,
-                                #[cfg(feature = "diagnostics")]
-                                bound: false,
-                            },
-                        );
-                        (address, id)
-                    };
-                    wait_for_room(upload_chunk as u64);
-                    if i % 3 == 0 {
-                        std::thread::yield_now();
-                    }
-                    finish_go_up(address, id, upload_chunk, 0, buf_res.clone(), 0);
-                }
-            }));
-        }
-
-        // 2 releaser threads: continuously release live pieces tagged with current submission.
-        let mut releasers = Vec::new();
-        for r in 0..2usize {
-            let stop = stop_releasers.clone();
-            let sub = current_submission.clone();
-            releasers.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    let mut g = state();
-                    if let Some(s) = g.as_mut() {
-                        let target = if r == 0 {
-                            s.pieces.keys().next().copied()
-                        } else {
-                            s.pieces.keys().next_back().copied()
-                        };
-                        if let Some(addr) = target {
-                            s.release_at(addr, sub.load(Ordering::Acquire));
-                        }
-                    }
-                    drop(g);
-                    std::thread::yield_now();
-                }
-            }));
-        }
-
-        // Submitter/lander thread: advances submissions, calls take_at(finished), and verifies
-        // no taken CopyUp targets units already settled back into `b.free`.
-        let sub_flag = current_submission.clone();
-        let producers_done = Arc::new(AtomicBool::new(false));
-        let producers_done_sub = producers_done.clone();
-        let submitter = std::thread::spawn(move || {
-            while !producers_done_sub.load(Ordering::Acquire) || HAS_COPIES.load(Ordering::Acquire) {
-                let s_num = sub_flag.fetch_add(1, Ordering::AcqRel);
-                let finished = s_num.saturating_sub(2);
-                let taken = take_at(finished);
-                {
-                    let g = state();
-                    let s = g.as_ref().expect("state initialized");
-                    let pending_sum: u64 = s.copies.iter().fold(0u64, |acc, p| acc.saturating_add(p.copy.len));
-                    assert!(
-                        s.bytes >= pending_sum,
-                        "State::bytes ({}) underflowed below queued copy bytes ({pending_sum})",
-                        s.bytes
-                    );
-                    if !taken.is_empty() {
-                        let free = s.buffers.get(&0).and_then(|b| b.free.as_ref()).expect("free map");
-                        for c in &taken {
-                            let unit = (c.at / UNIT) as u32;
-                            let is_free = free
-                                .range(..=unit)
-                                .next_back()
-                                .is_some_and(|(&start, &len)| unit < start + len);
-                            assert!(
-                                !is_free,
-                                "take_at({finished}) emitted CopyUp at unit {unit} that was already freed into b.free"
-                            );
-                        }
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        });
-
-        for p in producers {
-            p.join().expect("producer finished without panic or deadlock");
-        }
-        stop_releasers.store(true, Ordering::Release);
-        for rel in releasers {
-            rel.join().expect("releaser finished");
-        }
-        producers_done.store(true, Ordering::Release);
-        submitter.join().expect("submitter finished");
-
-        // Drain any remaining pieces/copies and verify full quiescence without leaks or underflow.
-        {
-            let mut g = state();
-            let s = g.as_mut().expect("state initialized");
-            let remaining: Vec<u64> = s.pieces.keys().copied().collect();
-            let sub_now = current_submission.load(Ordering::Acquire);
-            for addr in remaining {
-                s.release_at(addr, sub_now);
+            };
+            assert!(s.pieces.insert(ADDRESS, piece).is_none());
+            for part in system / REACH..=(system + bytes.len() - 1) / REACH {
+                s.by_system.entry(part).or_default().push(ADDRESS);
             }
         }
-        let leftover = take_at(u64::MAX);
-        assert!(leftover.is_empty(), "released pieces must not leave pending copies");
-        let g = state();
-        let s = g.as_ref().expect("state initialized");
-        assert!(s.copies.is_empty());
-        assert!(!HAS_COPIES.load(Ordering::Acquire));
-        assert_eq!(s.bytes, 0, "all upload bytes must drain cleanly to zero");
-        assert!(s.pieces.is_empty());
-        assert!(s.resting.is_empty());
-        let free = s.buffers.get(&0).and_then(|b| b.free.as_ref()).expect("free map");
-        assert_eq!(free, &BTreeMap::from([(0, UNITS)]), "all buffer units must coalesce back");
-        drop(buf_res);
+
+        #[cfg(feature = "diagnostics")]
+        pub(crate) fn gone(&self) -> u64 {
+            FRAME[RECTS_GONE].load(Relaxed) - self.gone
+        }
+    }
+
+    impl Drop for PieceRange {
+        fn drop(&mut self) {
+            RANGE[1].store(0, Relaxed);
+            RANGE[0].store(0, Relaxed);
+            *state() = None;
+            NEXT_REST.store(u64::MAX, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{ADDRESS, PieceRange};
+    use super::*;
+
+    #[test]
+    fn deferred_rect_read_holds_release_lock_through_copy_and_rejects_padding() {
+        let bytes = [0x11; 64];
+        let range = PieceRange::new();
+        range.place(&bytes);
+        let (from, piece) = readable_piece(ADDRESS + 16, 48, Reader::Rects);
+        let piece = piece.expect("a live piece");
+        let from = from as usize;
+        let blocked = piece.with_source(from, 48, || {
+            // A concurrent release must not get past the identity check.
+            let probe = std::thread::spawn(|| {
+                matches!(STATE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+            });
+            Some(probe.join().unwrap())
+        });
+        assert_eq!(blocked, Some(true));
+        assert_eq!(piece.with_source(from, 49, || Some(())), None);
+        released(from, 1);
+        assert_eq!(piece.with_source(from, 48, || Some(())), None);
     }
 }

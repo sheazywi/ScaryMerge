@@ -476,70 +476,37 @@ static VTABLE: Methods<77> = Methods([
     status as *const (),                     // 0x260 product page result
 ]);
 
-/// The result functions of the store's offline calls (Skodar's larp-dilih 1.2.2 build): each
-/// has its slot, and the product page's result is in the table, not past its end.
 #[cfg(test)]
-mod result_tests {
+mod tests {
     use super::*;
 
-    fn block() -> AsyncBlock {
-        AsyncBlock { queue: std::ptr::null(), context: std::ptr::null_mut(), callback: None, internal: [0; 4] }
-    }
-
-    /// The table's function at byte offset `at`, as `F`.
-    fn method<F: Copy>(at: usize) -> F {
-        assert_eq!(size_of::<F>(), size_of::<*const ()>());
-        // SAFETY: a function address of the table, read as the function type the caller names.
-        unsafe { std::mem::transmute_copy(&VTABLE.0[at / 8]) }
-    }
-
-    type StatusResult = extern "system" fn(This, *mut AsyncBlock) -> HRESULT;
-    type CountResult = extern "system" fn(This, *mut AsyncBlock, *mut u32) -> HRESULT;
-
     #[test]
-    fn offline_calls_give_the_network_error_from_their_result_slots() {
-        assert!(VTABLE.0.len() > 0x260 / 8);
-        let this: This = &OBJECT;
-        let id = c"9DUMMY".as_ptr();
+    fn game_license_bytes_have_zeroed_padding_and_round_trip() {
+        let raw = xasync::bytes(game_license());
+        assert_eq!(raw.len(), size_of::<GameLicense>());
+        assert_eq!(raw[18], 1); // is_active
+        assert_eq!(&raw[19..22], &[0, 0, 0]);
+        assert_eq!(&raw[22..24], &[0, 0]); // _pad0
+        assert_eq!(&raw[92..96], &[0, 0, 0, 0]); // _pad1
 
-        type StoreIdAsync = extern "system" fn(This, Handle, *const c_char, *mut AsyncBlock) -> HRESULT;
-        for (begin, result) in [(0x258, 0x260), (0x108, 0x110)] {
-            let mut b = block();
-            assert_eq!(method::<StoreIdAsync>(begin)(this, handle(&CONTEXT), id, &mut b), S_OK);
-            assert_eq!(xasync::XAsyncGetStatus(&mut b, true), NETWORK_ERROR);
-            if result == 0x110 {
-                let mut balance = 3;
-                assert_eq!(method::<CountResult>(result)(this, &mut b, &mut balance), NETWORK_ERROR);
-                assert_eq!(balance, 3);
-            } else {
-                assert_eq!(method::<StatusResult>(result)(this, &mut b), NETWORK_ERROR);
-            }
-        }
-
-        type FulfillAsync = extern "system" fn(This, Handle, *const c_char, u32, *const c_void, *mut AsyncBlock) -> HRESULT;
-        let mut b = block();
-        assert_eq!(method::<FulfillAsync>(0x118)(this, handle(&CONTEXT), id, 1, std::ptr::null(), &mut b), S_OK);
-        assert_eq!(xasync::XAsyncGetStatus(&mut b, true), NETWORK_ERROR);
-        let mut remaining = 7;
-        assert_eq!(method::<CountResult>(0x120)(this, &mut b, &mut remaining), NETWORK_ERROR);
-        assert_eq!(remaining, 7);
-
-        type PurchaseAsync =
-            extern "system" fn(This, Handle, *const c_char, *const c_char, *const c_char, *mut AsyncBlock) -> HRESULT;
-        let mut b = block();
-        let none = std::ptr::null();
-        assert_eq!(method::<PurchaseAsync>(0x188)(this, handle(&CONTEXT), id, none, none, &mut b), S_OK);
-        assert_eq!(xasync::XAsyncGetStatus(&mut b, true), NETWORK_ERROR);
-        assert_eq!(method::<StatusResult>(0x190)(this, &mut b), NETWORK_ERROR);
-
-        type RedeemAsync =
-            extern "system" fn(This, Handle, *const c_char, *const *const c_char, usize, bool, *mut AsyncBlock) -> HRESULT;
-        let mut b = block();
+        // Verify the async/result round-trip writes a valid active GameLicense.
+        let mut block = xasync::AsyncBlock {
+            queue: std::ptr::null_mut(),
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        };
+        assert_eq!(game_license_async(std::ptr::null(), std::ptr::null_mut(), &mut block), 0);
+        let mut out = std::mem::MaybeUninit::<GameLicense>::zeroed();
         assert_eq!(
-            method::<RedeemAsync>(0x1a8)(this, handle(&CONTEXT), c"DUMMY-TOKEN".as_ptr(), std::ptr::null(), 0, false, &mut b),
-            S_OK
+            game_license_result(std::ptr::null(), &mut block, out.as_mut_ptr()),
+            0
         );
-        assert_eq!(xasync::XAsyncGetStatus(&mut b, true), NETWORK_ERROR);
-        assert_eq!(method::<StatusResult>(0x1b0)(this, &mut b), NETWORK_ERROR);
+        // SAFETY: `game_license_result` returned `S_OK` and initialized `out`.
+        let out = unsafe { out.assume_init() };
+        assert!(out.is_active);
+        assert!(!out.is_trial);
+        assert_eq!(out._pad0, [0; 2]);
+        assert_eq!(out._pad1, [0; 4]);
     }
 }

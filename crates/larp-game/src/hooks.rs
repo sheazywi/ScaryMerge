@@ -401,6 +401,33 @@ pub struct RangeAllocator {
     pub head_b: usize,
 }
 
+/// The title's record-set 16-bit capacity overflow guard: `reserve/grow`
+/// (`+0x4DA2E30`) computes the new capacity in 32 bits but stores it with a
+/// 16-bit move (`mov [r14+0x28], di` at `+0x4DA2EB0`), so once live records
+/// pass `0xFFE0` bytes the capacity wraps modulo 65536 and subsequent pushes
+/// write ~64 KiB below the buffer. Type-`0x1a` records (48 bytes, pushed only
+/// by `+0x4E4E010`) are exempt from compaction dedup (`+0x4E4E59E`), so long
+/// sessions accumulate them until the wrap corrupts adjacent memory.
+///
+/// Ported from GIMZZY larp V4 (`crates/larp-hle/src/recguard.rs`,
+/// GPL-3.0-or-later): entry hook at the type-`0x1a` pusher verifies every
+/// relied-on instruction sequence before installing and trims oldest live
+/// records via the title's own kill (`+0x4E4E790`) and compact (`+0x5296600`)
+/// whenever a push would cross `0xFF00` live bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordSetGuard {
+    /// Type-`0x1a` pusher (`+0x4E4E010`) and its 9-byte position-independent
+    /// prologue (`push r14; push rsi; push rdi; push rbx; sub rsp, 0x28`).
+    pub pusher: Function,
+    /// Record kill helper (`+0x4E4E790`, `fn(record_addr)`).
+    pub kill: usize,
+    /// Record-set compaction helper (`+0x5296600`, `fn(set_addr)`).
+    pub compact: usize,
+    /// Every instruction sequence relied on by the guard: `(rva, expected_bytes, label)`.
+    /// All entries are verified against the mapped image before placing the hook.
+    pub checks: &'static [(usize, &'static [u8], &'static str)],
+}
+
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
 #[derive(Debug, Clone, Copy)]
 pub struct UpscalerMode {
@@ -420,6 +447,20 @@ pub struct UpscalerMode {
     /// (after the one that commits the settings), called only by the
     /// reset.
     pub reset_sizes: Function,
+    /// The title's own temporal upscaler's (TAA2, pick 6) render size, its
+    /// object's slot 0x50: `(this, *width, *height, output width, output
+    /// height)`, the output size times its scale clamped to 0.2..1, a
+    /// scale its slot 0x48 sets to 0.6667 just before. The frame reset has
+    /// just put the output size times the title's render scale
+    /// (`advancedGraphics.scalingMode`) in `*width` and `*height`, and this
+    /// writes over them: on this path the render scale has no effect.
+    pub own_render_size: Function,
+    /// The same object's size it resolves to, its slot 0x58, with the same
+    /// arguments: the output size times the larger of 0.6667 and its
+    /// scale on a Series X (1.0 in place of 0.6667 on a Series S), so that a
+    /// Series X's picture is resolved at two thirds of the output and
+    /// stretched to it. FidelityFX's slot 0x58 gives the output size.
+    pub own_resolve_size: Function,
     /// Offset in the image of `g_frame_reset_request`, the byte the
     /// title's settings set to 1 to have the frame reset run.
     pub reset_request: usize,
@@ -779,6 +820,14 @@ pub struct StreamPager {
     /// `g_mem_stream_category_budgets`: ten budgets of eight bytes each,
     /// set with the pool's by `xmem_set_stream_budgets`.
     pub categories: usize,
+    /// `g_sys_pause_q`: the title's pause reasons, a byte. Under its own
+    /// lock `sys_pause_update_q` counts the pause requests held by kind and
+    /// holds bit 0 while one of kind 1 is held, bit 1 while one of kind 2
+    /// is; the one site that makes a request of kind 2 is the wait for the
+    /// streaming around a point, while some of what it counts there is not
+    /// in (`larp_gpu::pager` `STREAMING_PAUSE`). `xmem_stream_pressure_frame_update_q`
+    /// breaks into the debugger over a starved pool while the byte is over 1.
+    pub pause: usize,
     /// `g_mem_pager_window_A_prereserved` and
     /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
     /// (`xmem_init_memtype_heaps`), whose size overrides the init's argument.
@@ -1336,6 +1385,9 @@ pub struct Hooks {
     /// allocator's own lock, and its free-node check made to reject the -1
     /// link (issue #395, `apps/larp` `hooks.rs` `range_allocator`).
     pub range_allocator: Option<RangeAllocator>,
+    /// Guard against 16-bit capacity overflow in type-`0x1a` record sets
+    /// (`apps/larp` `hooks.rs` `record_set_guard`).
+    pub record_set_guard: Option<RecordSetGuard>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
     pub viewports: Option<Viewports>,
@@ -1391,7 +1443,6 @@ pub struct Hooks {
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
-    pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1578,6 +1629,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         starved: 0x98D_26D0,
         peak: 0x75D_DB98,
         categories: 0x98D_26E0,
+        // `sys_pause_update_q` at title+0x22264D0 (`or`/`and` of the byte at
+        // +0x2226990/+0x22269A0); the kind 2 request at +0x23D5232.
+        pause: 0x744_6278,
         prereserved: 0x71B_F970,
         prereserved_size: 0x71B_F980,
         window_a: 0x9E1_DAC0,
@@ -1625,6 +1679,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             (33, "terrain virtual texture"),
             (34, "height map"),
             (35, "g-buffer"),
+            (36, "sky and environment prepass"),
             (38, "ped damage"),
             (40, "rain update"),
             (41, "rain collision map"),
@@ -1639,12 +1694,14 @@ const HOOKS: &[Hooks] = &[Hooks {
             (64, "end of the frame's draws"),
             (65, "g-buffer, depth prepass"),
             (66, "g-buffer, first"),
+            (67, "g-buffer, opaque"),
             (69, "g-buffer, batch lod"),
             (70, "g-buffer, lod"),
             (73, "g-buffer, cutout"),
             (74, "g-buffer, decals"),
             (76, "g-buffer, trees"),
             (77, "g-buffer, grass"),
+            (78, "g-buffer, ray-tracing structures"),
             (79, "g-buffer, hair"),
             (82, "g-buffer, last"),
         ],
@@ -1808,6 +1865,64 @@ const HOOKS: &[Hooks] = &[Hooks {
         head_a: 0x908_F030,
         head_b: 0x908_F032,
     }),
+    record_set_guard: Some(RecordSetGuard {
+        pusher: Function {
+            rva: 0x04E4_E010,
+            // push r14; push rsi; push rdi; push rbx; sub rsp, 0x28.
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
+        kill: 0x04E4_E790,
+        compact: 0x0529_6600,
+        checks: &[
+            (
+                0x04E4_E010,
+                &[
+                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x4D, 0x89, 0xCE, 0x4C, 0x89,
+                    0xC3, 0x41, 0xB0, 0x1A, 0x41, 0xB1, 0x20, 0x48, 0x89, 0xCE, 0xE8, 0x63, 0x4D, 0xF5,
+                    0xFF,
+                ],
+                "type-0x1a pusher",
+            ),
+            (
+                0x04E4_E790,
+                &[
+                    0x56, 0x48, 0x83, 0xEC, 0x20, 0x0F, 0xB7, 0x41, 0x0C, 0xA9, 0x00, 0x10, 0x00, 0x00,
+                    0x75, 0x1A, 0x25, 0xFF, 0xEF, 0x00, 0x00, 0xC7, 0x41, 0x08, 0x00, 0x00, 0x00, 0x00,
+                    0xC6, 0x41, 0x0F, 0x00, 0x66, 0x89, 0x41, 0x0C,
+                ],
+                "record kill",
+            ),
+            (
+                0x04E4_E7BA,
+                &[0x48, 0x89, 0xCE, 0xE8, 0xDE, 0x34, 0xF8, 0xFF],
+                "record kill release call",
+            ),
+            (
+                0x0529_6600,
+                &[
+                    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83,
+                    0xEC, 0x18,
+                ],
+                "record-set compact",
+            ),
+            (
+                0x04DA_2EAC,
+                &[0x49, 0x89, 0x5E, 0x08, 0x66, 0x41, 0x89, 0x7E, 0x28],
+                "grow 16-bit cap store",
+            ),
+            (
+                0x04E4_E59E,
+                &[0x80, 0xFB, 0x1A, 0x74, 0xB8],
+                "dedup type-0x1a exemption",
+            ),
+            (
+                0x04E4_DF49,
+                &[0xE8, 0xC2, 0x00, 0x00, 0x00],
+                "type-0x1a pusher call site",
+            ),
+        ],
+    }),
     upscaler_mode: Some(UpscalerMode {
         pick: Function {
             rva: 0x7E_93F0,
@@ -1829,6 +1944,10 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0x56, 0x48, 0x81, 0xEC, 0x10, 0x02, 0x00, 0x00],
             rip_relative: &[],
         },
+        // vmovss xmm0, [rcx+0x90].
+        own_render_size: Function { rva: 0x7E_9440, entry: &[0xC5, 0xFA, 0x10, 0x81, 0x90, 0x00, 0x00, 0x00], rip_relative: &[] },
+        // vmovss xmm1, [rcx+0x94].
+        own_resolve_size: Function { rva: 0x7E_9380, entry: &[0xC5, 0xFA, 0x10, 0x89, 0x94, 0x00, 0x00, 0x00], rip_relative: &[] },
         reset_request: 0x75D_E420,
     }),
     // sub rsp, 28h; mov dl, 1.
@@ -2136,295 +2255,116 @@ const HOOKS: &[Hooks] = &[Hooks {
         force_stereo_rva: 0x9AE_A534,
     }),
     first_person: Some(FirstPerson {
-        // push r15, r14, rsi, rdi, rbx.
-        select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
-        view_state: 0x507_3C20,
-        view_mode_at: 0x98,
-        // push rsi; push rbx; sub rsp, 0x98 (larpcity/larp #1871 by reqlay).
-        finalize: Function { rva: 0x420_C260, entry: &[0x56, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00], rip_relative: &[] },
-        vfov_at: 0x70,
-        fov_mult_at: 0x4464,
-        zoom_x_at: 0x1B20,
-    }),
-    weather: Some(Weather {
-        // `mov r8b, 1` -> `mov r8b, bl` inside SET_WEATHER_TYPE (honors bPersist=0 on overtime transitions).
-        overtime_persist_patch: Load {
-            rva: 0x3E9_5141,
-            old: &[0x41, 0xB0, 0x01],
-            new: &[0x41, 0x88, 0xD8],
+        // Call to `title+0x20B9640` inside `view_state::Update`, immediately before the native 1P toggle block.
+        view_state_pre_toggle_call: 0x422_42BA,
+        view_state_pre_toggle_target: 0x20B_9640,
+        // Call to `title+0x417E80` inside `view_state::Update` that registers the camera-cycle prompt (`0xb36375c2`).
+        register_prompt_call: 0x422_426F,
+        register_prompt_target: 0x41_7E80,
+        // `mov eax, 0x198` refusal in `CanActivate()` of the native 1P/3P prompt (`0x5596a781`).
+        native_prompt_allow_patch: 0x36C_A407,
+        // Call to `title+0xB2CB00` inside `camAnimPostFXBehavior::Update` (`title+0x4238A40`).
+        cam_postfx_start_call: 0x423_8A7D,
+        cam_postfx_start_target: 0xB2_CB00,
+        prompt_mgr: 0xA9B_3E18,
+        prompt_fired: 0x14_C9A0,
+        dominant_director: 0x98C_14E8,
+        gameplay_director: 0x99F_ECE8,
+        set_view_mode: 0x571_1080,
+        get_pref_dist: 0x6D_E5D0,
+        apply_dist_mode: 0x571_0FC0,
+        update_presets: 0x422_4500,
+        view_state_layout: ViewStateLayout {
+            suppress_owner_at: 0x30,
+            suppress_flag_ptr_at: 0x38,
+            mode_at: 0x98,
+            override_target_at: 0xA8,
+            suppress_frame_at: 0xD3,
+            suspended_fp_at: 0xD4,
+            override_active_at: 0xD6,
+            pref_tp_at: 0xD8,
+            ped_forbids_fp_at: 0xDE,
+            user_toggled_at: 0xDF,
+            use_pref_dist_at: 0xE8,
+            director_override_at: 0xE9,
         },
-        // mov ecx, [rip + 0x06C8DCB6] (m_forceTypeIndex).
-        clear_weather_persist: Function {
-            rva: 0x3EB_8510,
-            entry: &[0x8B, 0x0D, 0xB6, 0xDC, 0xC8, 0x06],
-            rip_relative: &[2],
-        },
-        // push rsi; sub rsp, 20h.
-        reset_weather_overrides: Function {
-            rva: 0x3E8_FC40,
-            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
-            rip_relative: &[],
-        },
-        // push r15, r14, r13.
-        find_weather_in_season: Function {
-            rva: 0x237_0A60,
-            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
-            rip_relative: &[],
-        },
-        // push rsi, rdi, rbx; sub rsp, 40h.
-        handoff_to_dynamic: Function {
-            rva: 0x237_0C10,
-            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40],
-            rip_relative: &[],
-        },
-        // sub rsp, 38h; mov r8, rdx.
-        eval_offset_hours: Function {
-            rva: 0x237_0E40,
-            entry: &[0x48, 0x83, 0xEC, 0x38, 0x49, 0x89, 0xD0],
-            rip_relative: &[],
-        },
-        // mov edx, [rcx]; mov rax, [rip + 0x087D562F] (m_weatherSetsPtr).
-        get_prev_day_pattern: Function {
-            rva: 0x237_0F00,
-            entry: &[0x8B, 0x11, 0x48, 0x8B, 0x05, 0x2F, 0x56, 0x7D, 0x08],
-            rip_relative: &[5],
-        },
-        // push rsi; sub rsp, 50h.
-        update_dynamic: Function {
-            rva: 0x237_0F50,
-            entry: &[0x56, 0x48, 0x83, 0xEC, 0x50],
-            rip_relative: &[],
-        },
-        // push r14, rsi, rdi, rbx.
-        update_overtime: Function {
-            rva: 0x237_1B40,
-            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
-            rip_relative: &[],
-        },
-        // push rsi, rdi; sub rsp, 28h.
-        weather_clock_save: Function {
-            rva: 0x288_0CB0,
-            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28],
-            rip_relative: &[],
-        },
-        // push rsi; sub rsp, 20h.
-        weather_clock_load: Function {
-            rva: 0x288_0D50,
-            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
-            rip_relative: &[],
-        },
-        calls: WeatherCalls {
-            lock_mutex: 0x000_4B40,
-            unlock_mutex: 0x4D9_DAB0,
-            condition_is_active: 0x00F_CE80,
-            get_ms_per_game_min: 0x036_39B0,
-            eval_dynamic_at_date: 0x158_12E0,
-            set_weather_cycle_season: 0x237_0890,
-            clear_forced_weather: 0x237_0E70,
-            start_overtime_weather: 0x237_0EB0,
-            find_segment_end_time: 0x237_1ED0,
-            find_segment_start_time: 0x237_1F30,
-            get_time_scale_for_tod: 0x434_5340,
-            frac_day_to_hms: 0x4EB_B950,
-            diff_seconds: 0x51A_CF50,
-            add_seconds: 0x51A_CFB0,
-            add_days: 0x51A_D0A0,
-            epoch_seconds: 0x535_1DC0,
-            days_since_year: 0x535_1DF0,
-        },
-        globals: WeatherGlobals {
-            story_cond_slots: 0x9DF_7A28,
-            story_cond_table_ptr: 0x9DF_7A30,
-            script_mutex: 0xAAD_44E0,
-            atmos_preset_mgr_ptr: 0x856_E340,
-            on_mission_flag: 0x9E4_0E38,
-            clock_paused_flag: 0x7F0_28B3,
-            clock: 0xAB5_CDC0,
-            frame_dt: 0xABB_EF4C,
-            clock_time_scale: 0xAB4_9E78,
-            day_offset: 0xAB4_6140,
-            time_offset: 0xAB4_6144,
-            over_type_idx: 0xAB4_61B0,
-            over_dur_ms: 0xAB4_61B4,
-            over_rem_ms: 0xAB4_61B8,
-            release_dur: 0xAB4_61C0,
-            persist_after_over: 0xAB4_61C5,
-            release_pending: 0xAB4_61C6,
-            hold_until_epoch_sec: 0xAB4_61C8,
-            force_type_idx: 0xAB4_61CC,
-            freeze_weather: 0xAB4_61D0,
-            script_trans_prev: 0xAB4_61E8,
-            script_trans_next: 0xAB4_61EC,
-            override_type_idx: 0xAB4_6418,
-            transition_frac: 0xAB4_651C,
-            day_patterns_ptr: 0xAB4_6528,
-            day_patterns_count: 0xAB4_6530,
-            weather_sets_ptr: 0xAB4_6538,
-            weather_set_count: 0xAB4_6540,
-            active_cycle_idx: 0xAB4_6548,
-            active_season_idx: 0xAB4_654C,
-        },
-        // Opaque progression condition hashes -> minimum (cycle_idx, season_idx), checked highest first.
-        story_stages: [
-            (0x9817_5B29, 3, 0),
-            (0x47B0_3A5C, 2, 0),
-            (0x35C1_167E, 1, 1),
-            (0x63F7_F2EB, 1, 0),
-            (0x0161_2DBB, 0, 1),
-        ],
     }),
 }];
 
-/// The title's first-person view, which no control of its reaches
-/// (`larp_hle::firstperson`). Seen working in this build on foot and in a
-/// car (2026-12-04, under another layer, from the same hook). What did not
-/// work there: asking for the camera's hash at the camera switch
-/// (title+0x1DBBD50) or holding the director's phone flags (+0xBEB to
-/// +0xBEE) leaves the camera at the hips; the class
-/// `camFirstPersonOrFreeCam` (factory title+0x3236360) ships no metadata.
+/// Byte offsets of fields inside the title's view-state object.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewStateLayout {
+    /// Non-null owner pointer guarding `suppress_flag_ptr_at`.
+    pub suppress_owner_at: usize,
+    /// Pointer to an external byte that suppresses first-person view when non-zero.
+    pub suppress_flag_ptr_at: usize,
+    /// Active view mode (`0` third person, `2` first person).
+    pub mode_at: usize,
+    /// Persistent override target view mode (`-1` none, `0` third person, `2` first person).
+    pub override_target_at: usize,
+    /// Per-frame first-person suppress byte cleared during view-state update.
+    pub suppress_frame_at: usize,
+    /// Non-zero when first-person view was dropped to third person and will auto-restore.
+    pub suspended_fp_at: usize,
+    /// Non-zero while a temporary view-mode override is active this frame.
+    pub override_active_at: usize,
+    /// Preferred third-person byte (`0` first-person preferred, `1` third-person preferred).
+    pub pref_tp_at: usize,
+    /// Non-zero when the current ped or vehicle state forbids first-person view.
+    pub ped_forbids_fp_at: usize,
+    /// Non-zero when the user toggled view mode on the current frame.
+    pub user_toggled_at: usize,
+    /// Non-zero when exiting first-person view restores the per-context third-person distance.
+    pub use_pref_dist_at: usize,
+    /// Non-zero while a special camera director overrides view-mode preference updates.
+    pub director_override_at: usize,
+}
+
+/// The title's first-person view (`larp_hle::firstperson`), driven through the
+/// title's native `view_state::Update` transition path (`title+0x42240E0`)
+/// instead of overwriting `view_mode` every frame from the camera selector.
+/// Earlier failed approaches on this build: forcing the camera hash at the
+/// camera switch (`title+0x1DBBD50`) or holding the director's `+0xBEB..+0xBEE`
+/// first-person/phone flags (`+0xBEB` 1P-allowed, `+0xBEC` 1P-active) leaves
+/// the camera at the hips, and `camFirstPersonOrFreeCam` (`title+0x3236360`)
+/// ships no metadata.
 ///
-/// Its field of view stays the title's (issue #490): the hook holds a view
-/// mode and reaches nothing of the camera picked. The one field of view
-/// the layer knows is the drawn frame's in [`Viewports`] (`perspective`),
-/// a copy the title has made by then: nothing is known to make a
-/// projection from it, and a value there other than the upscaler
-/// dispatch's has frame generation leave the frame out
-/// (`larp_gpu::dlssfg` `View::of`). Not found yet: where the picked camera,
-/// or its metadata, holds the field of view its frame is made from, on the
-/// camera thread; and whether on foot and at the wheel it is the same
-/// field (`larp_hle::vehicle` `seat` tells the two apart, while one of its
-/// own options is on). Written there, the record and the dispatch follow
-/// by the title's own path.
+/// Its field of view is not this hook's (issue #490): `larp_hle::fov`
+/// widens it, and the third-person one, where the viewport is made from
+/// the camera frame.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstPerson {
-    /// The camera selector, on the title's camera thread: it picks the
-    /// first-person camera (metadata hash 0xE7F48565, the one the phone
-    /// uses in a car) when the title's own test (title+0xB79480) finds the
-    /// view mode 2. Its arguments are not known: the hook keeps every
-    /// register.
-    pub select: Function,
-    /// Offset in the image of the accessor (no arguments) of the object
-    /// that holds the view mode, a u32 at `view_mode_at` in it.
-    pub view_state: usize,
-    pub view_mode_at: usize,
-    /// The first-person camera's finalize routine (`rcx` the camera), which
-    /// writes its vertical field of view, an f32 in degrees at `vfov_at`
-    /// (`first_person_fov`, larpcity/larp #1871 by reqlay).
-    pub finalize: Function,
-    pub vfov_at: usize,
-    /// The camera's field-of-view multiplier, an f32 (about 1 at hip fire).
-    pub fov_mult_at: usize,
-    /// Its horizontal zoom look scale, an f32 (about 1 unzoomed).
-    pub zoom_x_at: usize,
-}
-
-/// Dynamic weather progression and seasonal schedule fixes (`apps/larp`
-/// `weather.rs`). Addresses the build's compounding weather-lock, seasonal
-/// lookup, overtime release clock-domain, day-0 wraparound, cleanup stub,
-/// and progression-season desync bugs at runtime without modifying any
-/// title files or saves.
-#[derive(Debug, Clone, Copy)]
-pub struct Weather {
-    /// Inside `SET_WEATHER_TYPE`: replaces hardcoded `mov r8b, 1` with
-    /// `mov r8b, bl` so temporary (`bPersist == 0`) overtime transitions do
-    /// not leave a permanent forced-weather lock behind.
-    pub overtime_persist_patch: Load,
-    /// `CLEAR_WEATHER_TYPE_PERSIST()`: clears mid-overtime persist flags
-    /// before delegating to the title's release path.
-    pub clear_weather_persist: Function,
-    /// `_RESET_WEATHER_OVERRIDES(ctx)`: no-op lock/unlock stub in this build;
-    /// clears residual forced/frozen weather state when invoked by scripts.
-    pub reset_weather_overrides: Function,
-    /// `FindWeatherInCurrentSeason(type_idx, out_day_off, out_time_off) -> u8`:
-    /// resolves generic or cross-season weather indices through the active
-    /// subseason's loaded in-memory `DayPattern` tables and normalizes
-    /// `out_day_off >= 0`.
-    pub find_weather_in_season: Function,
-    /// `HandoffToDynamic(type_idx, allow_fallback)`: falls back smoothly to
-    /// dynamic weather instead of leaving `force_type_idx` set when lookup
-    /// fails with `allow_fallback == 0`.
-    pub handoff_to_dynamic: Function,
-    /// `EvalOffsetHoursWrapper(hours_ahead, out)`: includes `time_offset`
-    /// (in hours) so forecast queries align with the shifted weather clock.
-    pub eval_offset_hours: Function,
-    /// `GetPrevDayPattern(state) -> *const DayPattern`: fixes unsigned
-    /// `(day_idx - 1) % num_days` wraparound on day 0.
-    pub get_prev_day_pattern: Function,
-    /// `CWeather::UpdateDynamic()`: clears expired/mismatched hold timers,
-    /// reconciles progression-stage seasons monotonically (preserving
-    /// subseasons), and runs a free-roam orphaned-lock watchdog (strictly
-    /// hands-off during missions and active presets).
-    pub update_dynamic: Function,
-    /// `CWeather::UpdateOvertime(allow_complete) -> u8`: aligns Stage-2
-    /// dynamic probe and `hold_until_epoch_sec` to the shifted
-    /// `(clock + day_offset + time_offset)` domain.
-    pub update_overtime: Function,
-    /// Save/load observers for the weather/clock block so post-save grace
-    /// and save-load season reconciliation trigger cleanly.
-    pub weather_clock_save: Function,
-    pub weather_clock_load: Function,
-    pub calls: WeatherCalls,
-    pub globals: WeatherGlobals,
-    /// Progression condition hashes mapped to minimum `(cycle_idx, season_idx)`
-    /// rank, ordered highest stage first.
-    pub story_stages: [(u32, u32, u32); 5],
-}
-
-/// Title functions called by `apps/larp/src/weather.rs`, by offset in the image.
-#[derive(Debug, Clone, Copy)]
-pub struct WeatherCalls {
-    pub lock_mutex: usize,
-    pub unlock_mutex: usize,
-    pub condition_is_active: usize,
-    pub get_ms_per_game_min: usize,
-    pub eval_dynamic_at_date: usize,
-    pub set_weather_cycle_season: usize,
-    pub clear_forced_weather: usize,
-    pub start_overtime_weather: usize,
-    pub find_segment_end_time: usize,
-    pub find_segment_start_time: usize,
-    pub get_time_scale_for_tod: usize,
-    pub frac_day_to_hms: usize,
-    pub diff_seconds: usize,
-    pub add_seconds: usize,
-    pub add_days: usize,
-    pub epoch_seconds: usize,
-    pub days_since_year: usize,
-}
-
-/// Title globals read or updated by `apps/larp/src/weather.rs`, by offset in the image.
-#[derive(Debug, Clone, Copy)]
-pub struct WeatherGlobals {
-    pub story_cond_slots: usize,
-    pub story_cond_table_ptr: usize,
-    pub script_mutex: usize,
-    pub atmos_preset_mgr_ptr: usize,
-    pub on_mission_flag: usize,
-    pub clock_paused_flag: usize,
-    pub clock: usize,
-    pub frame_dt: usize,
-    pub clock_time_scale: usize,
-    pub day_offset: usize,
-    pub time_offset: usize,
-    pub over_type_idx: usize,
-    pub over_dur_ms: usize,
-    pub over_rem_ms: usize,
-    pub release_dur: usize,
-    pub persist_after_over: usize,
-    pub release_pending: usize,
-    pub hold_until_epoch_sec: usize,
-    pub force_type_idx: usize,
-    pub freeze_weather: usize,
-    pub script_trans_prev: usize,
-    pub script_trans_next: usize,
-    pub override_type_idx: usize,
-    pub transition_frac: usize,
-    pub day_patterns_ptr: usize,
-    pub day_patterns_count: usize,
-    pub weather_sets_ptr: usize,
-    pub weather_set_count: usize,
-    pub active_cycle_idx: usize,
-    pub active_season_idx: usize,
+    /// RVA of the `call` inside `view_state::Update` immediately preceding the native 1P toggle block.
+    pub view_state_pre_toggle_call: usize,
+    /// RVA of the callee targeted by `view_state_pre_toggle_call` (`rcx` is `view_state *this`).
+    pub view_state_pre_toggle_target: usize,
+    /// RVA of the `call` inside `view_state::Update` that registers the camera prompt via `register_prompt_target`.
+    pub register_prompt_call: usize,
+    /// RVA of the prompt registration helper `RegisterPrompt(mgr, hash, ctx)` (`title+0x417E80`).
+    pub register_prompt_target: usize,
+    /// RVA of `mov eax, 0x198` inside the native 1P prompt's `CanActivate()`, patched to `mov eax, 1`.
+    pub native_prompt_allow_patch: usize,
+    /// RVA of the `call` inside `camAnimPostFXBehavior::Update` that queues camera transition PostFX.
+    pub cam_postfx_start_call: usize,
+    /// RVA of `AnimPostFX::Start(hash, layer, ...)` (`title+0xB2CB00`), no-op when `hash == 0`.
+    pub cam_postfx_start_target: usize,
+    /// RVA of the prompt manager global (`title+0xA9B3E18`; fired count at `+0xE94`, list at `+0xE98`).
+    pub prompt_mgr: usize,
+    /// RVA of `PromptFired(count, list, hash) -> u8` (`title+0x14C9A0`).
+    pub prompt_fired: usize,
+    /// RVA of the `camInterface::ms_DominantRenderedDirector` pointer global.
+    pub dominant_director: usize,
+    /// RVA of the `camInterface::ms_GameplayDirector` pointer global.
+    pub gameplay_director: usize,
+    /// `SetViewMode(view_state *this, u32 mode)` helper (`0` third person, `2` first person).
+    pub set_view_mode: usize,
+    /// `GetPreferredDistance(view_state *this) -> u32` helper for restoring third-person distance.
+    pub get_pref_dist: usize,
+    /// `ApplyDistanceMode(view_state *this, u32 dist, u32 fallback_ac)` helper.
+    pub apply_dist_mode: usize,
+    /// `UpdatePresets(view_state *this)` helper that refreshes view-mode preset slots.
+    pub update_presets: usize,
+    pub view_state_layout: ViewStateLayout,
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.
@@ -2457,28 +2397,6 @@ mod tests {
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
     }
 
-    /// Weather detours' RIP-relative displacements point at the globals they
-    /// name, and the overtime persist patch is a same-length 3-byte rewrite.
-    #[test]
-    fn weather_hook_table_is_consistent() {
-        let w = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
-            .and_then(|h| h.weather)
-            .expect("the build's weather entry");
-        assert_eq!(w.overtime_persist_patch.old.len(), w.overtime_persist_patch.new.len());
-        assert_eq!(w.overtime_persist_patch.old, &[0x41, 0xB0, 0x01]);
-        assert_eq!(w.overtime_persist_patch.new, &[0x41, 0x88, 0xD8]);
-
-        // CLEAR_WEATHER_TYPE_PERSIST loads force_type_idx at entry+2.
-        let disp = i32::from_le_bytes(w.clear_weather_persist.entry[2..6].try_into().unwrap()) as isize;
-        let target = (w.clear_weather_persist.rva + 6).wrapping_add_signed(disp);
-        assert_eq!(target, w.globals.force_type_idx);
-
-        // GetPrevDayPattern loads weather_sets_ptr at entry+5.
-        let disp = i32::from_le_bytes(w.get_prev_day_pattern.entry[5..9].try_into().unwrap()) as isize;
-        let target = (w.get_prev_day_pattern.rva + 9).wrapping_add_signed(disp);
-        assert_eq!(target, w.globals.weather_sets_ptr);
-    }
-
     #[test]
     fn spatial_audio_init_prologue_meets_detour_invariants() {
         for h in HOOKS {
@@ -2503,5 +2421,18 @@ mod tests {
             &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53]
         );
         assert_eq!(s.force_stereo_rva, 0x9AE_A534);
+    }
+
+    #[test]
+    fn retail_render_phases_include_decoded_labels_in_sorted_order() {
+        let phases = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.render_phases.as_ref())
+            .expect("build 1.0.2.1 render phases");
+        assert!(phases.names.contains(&(36, "sky and environment prepass")));
+        assert!(phases.names.contains(&(67, "g-buffer, opaque")));
+        assert!(phases.names.contains(&(78, "g-buffer, ray-tracing structures")));
+        for pair in phases.names.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "phase IDs must stay strictly sorted and unique");
+        }
     }
 }
