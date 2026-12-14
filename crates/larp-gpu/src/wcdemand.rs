@@ -413,7 +413,7 @@ fn kept_take(from: usize, to: usize) -> bool {
 
 /// A free's pages `[from, to)` kept; past the budget the oldest kept are
 /// decommitted. `live` is the live allocations (their lock held).
-fn keep_range(live: &BTreeMap<usize, usize>, from: usize, to: usize) {
+fn keep_range(live: &BTreeMap<usize, LiveRange>, from: usize, to: usize) {
     let budget = keep_budget();
     let mut k = kept();
     k.keep(from, to);
@@ -421,7 +421,7 @@ fn keep_range(live: &BTreeMap<usize, usize>, from: usize, to: usize) {
         let Some((s, e)) = k.oldest() else { break };
         // A live allocation's pages are never kept (`kept_take` takes them
         // out when it is handed out); one found here is left committed.
-        if live.range(..e).next_back().is_some_and(|(&a, &n)| (a + n).next_multiple_of(PAGE) > s) {
+        if live.range(..e).next_back().is_some_and(|(&a, n)| (a + n.len).next_multiple_of(PAGE) > s) {
             MBZ[0].fetch_add(1, Relaxed);
             continue;
         }

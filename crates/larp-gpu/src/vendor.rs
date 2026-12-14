@@ -127,7 +127,6 @@ pub(crate) fn at_device(device: &ID3D12Device) {
     larp_shader::emit::set_host_max_wave(wave);
     // The narrowest wave: where every wave has one size, the retry after a refusal leaves the
     // wave-size pin out (`crate::pipeline::host`).
-    larp_shader::emit::set_host_min_wave(caps.waves.0);
     let card = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
     let sm = caps.shader_model;
     let line = format!(

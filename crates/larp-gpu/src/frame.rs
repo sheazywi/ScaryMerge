@@ -198,13 +198,6 @@ pub(crate) extern "system" fn wait(
     } else {
         crate::framewaits::Call::EventWait
     });
-    // `LARP_EVEN_PACING`: a blocking origin wait ends one interval after the
-    // last frame began (at once where that is past), not at the clock's tick.
-    let target = (origin && limit >= interval && even_pacing()).then(|| {
-        let target = last_begin().map_or_else(Instant::now, |begun| begun + interval);
-        wait = target.saturating_duration_since(Instant::now());
-        target
-    });
     // A blocking wait for an event that has happened since the last wait
     // for it ended (a frame took longer than a tick) ends at once, on the
     // tick that passed: sleeping on to the next one cost 17 ms of every
@@ -331,15 +324,4 @@ mod tests {
         assert_eq!(interval(), Some(Duration::from_micros(33_333)));
         *clock() = None;
     }
-}
-
-#[cfg(test)]
-#[test]
-fn even_pacing_keeps_the_cadence_through_overshoot_only() {
-    let target = Instant::now();
-    let late = |ms| target + Duration::from_micros(ms);
-    assert_eq!(even_begin(target, target), target);
-    assert_eq!(even_begin(target, late(1_500)), target); // timer overshoot: same cadence
-    assert_eq!(even_begin(target, late(2_000)), late(2_000)); // a missed start: a new one
-    assert_eq!(even_begin(late(1_000), target), late(1_000)); // woken early: still the target
 }

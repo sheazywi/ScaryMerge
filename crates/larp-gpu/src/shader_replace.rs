@@ -343,6 +343,8 @@ fn needs_wide_lighting_variant(hash: &str) -> bool {
     )
 }
 
+static VARIANTS: OnceLock<HashMap<(ReplacementHash, &'static str), File>> = OnceLock::new();
+
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let hash = ReplacementHash::parse(hash)?;
@@ -449,7 +451,7 @@ fn variants_folder(dir: &Path) -> PathBuf {
 /// The 6.10 variants, and whether every replacement that reads the copies of positions has
 /// one (`crate::posfetch::set_covered`: only then are the copies left out).
 fn variants() -> HashMap<(ReplacementHash, &'static str), File> {
-    let found = folder().map(|d| variants_folder(&d)).and_then(|d| read(&d)).map(compact);
+    let found = folder().map(|d| variants_folder(&d)).and_then(|d| read(&d, "")).map(compact);
     let variants = found.unwrap_or_else(|why| {
         tracing::warn!("shader replacements: no 6.10 variants for position fetch ({why}); build with LARP_SHADERS_610_DIR");
         HashMap::new()

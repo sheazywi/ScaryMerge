@@ -18434,6 +18434,8 @@ impl Meter {
         crate::hostmem::second();
         crate::sessionwatch::second(elapsed.as_secs_f64(), fps, gpu, draws);
         crate::placedrt::second();
+        crate::memwatch::start();
+        crate::drivercache::second(); // `LARP_DRIVER_CACHE_TRIM`, `LARP_MEMORY_LINE`
         crate::heapfeed::line(frames);
         copy_line(frames);
         presents_ahead_line();
@@ -23145,6 +23147,13 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
             SetThreadDpiAwarenessContext(was);
         }
         (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
+    }
+}
+
+impl Host {
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: the host owns a live graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
     }
 }
 

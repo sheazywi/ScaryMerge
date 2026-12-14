@@ -120,9 +120,6 @@ pub mod cardzones;
 // `LARP_ONE_MAKER=0|report|1` (on by default) (small host copies from standing heaps; one maker
 // per new copy), `LARP_BUFFER_AHEAD=report|1` (buffer host copies made by a
 // worker at the title's view write), and the thread roles they count by.
-mod copyslab;
-mod bufahead;
-mod hoststall;
 mod fillclose;
 mod formatviews;
 mod halves;

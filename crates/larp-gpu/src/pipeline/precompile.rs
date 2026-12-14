@@ -127,7 +127,7 @@ pub fn pipelines(used_only: bool, if_needed: bool, jobs: usize, first: impl FnOn
             .map(|_| {
                 s.spawn(|| {
                     while let Some(p) = todo.get(next.fetch_add(1, Relaxed)) {
-                        p.make();
+                        p.make(None);
                     }
                 })
             })

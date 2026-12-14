@@ -2325,6 +2325,17 @@ impl Presenting {
             && crate::planes::aspect_viewport(size).is_none();
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // Apply the correction after interpolation. DLSS-G never receives warped history.
+        // Only warp when the UI is separate so it stays in screen space.
+        let warp = self.warp.as_ref().filter(|_| whole && !pictures.over.is_empty()
+            && crate::framewarp::with_fg_active());
+        let between = match (warp, shown, self.warp_previous) {
+            (Some(w), Shown::Generated(i), Some(prev)) =>
+                w.between(prev, (i + 1) as f64 / (pictures.generated.len() + 1) as f64),
+            _ => None,
+        };
+        let warp = if shown == Shown::Kept { warp.cloned() } else { between };
+        let mut warped = None;
         self.showing = Some(shown);
         let ran = self.run(host, CARD_SHOWN, |list, _| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
@@ -3448,6 +3459,14 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() && !use_proxy { hudless } else { None };
+    // Preserve depth for the pacer even if the title submits its next frame first.
+    crate::framewarp::note_planes(!over.is_empty());
+    let warp_depth = if generator == Generator::Dlss && !over.is_empty()
+        && crate::framewarp::with_fg_active() {
+        let (desc, key) = describe(&inputs.copies.depth);
+        prior_warp.map(|w| w.depth).filter(|d| describe(d).1 == key)
+            .or_else(|| texture(&desc, INPUT_REST))
+    } else { None };
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if !use_proxy && feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -3680,6 +3699,11 @@ pub(crate) fn present(
         p.show(host, Shown::Kept);
         return true;
     }
+    if reset { p.warp_previous = None; }
+    p.warp = warp_depth.map(|depth| crate::framewarp::WarpFrameInputs {
+        depth, depth_size: inputs.render, depth_inverted: inputs.depth_inverted,
+        reset, view, consumed: inputs.consumed,
+    });
     if let Some(proxy) = proxy.as_deref_mut().filter(|_| use_proxy) {
         let outcome = p.show_proxy(host, proxy);
         return finish_proxy_show(

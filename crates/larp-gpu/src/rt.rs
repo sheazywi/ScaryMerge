@@ -799,7 +799,8 @@ const C_DECODES_KEPT: usize = 54;
 const C_UPDATE_UNSIZED: usize = 55;
 /// Refusals of a build by [`Refusal`], from here; then prebuilds answered 0, by [`Refusal`],
 /// from [`C_PREBUILD_ZERO`].
-const C_REFUSED: usize = 56;
+const C_FAST_TRACE: usize = 56;
+const C_REFUSED: usize = 57;
 /// Structure buffers made before streamed memory's range was reserved that meet it
 /// ([`window_opened`]; a total, not a count since the last report).
 static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
@@ -2421,12 +2422,15 @@ fn reuse(dest: u64, hit: cache::Hit) {
             span: None,
             top: false,
             updatable: false,
+            build_flags: 0,
+            geom_sig: 0,
             holds: None,
             range,
             ranges: None,
             compactable,
             compacted,
             updated: None,
+            indices: None,
         },
     );
     #[cfg(feature = "diagnostics")]

@@ -93,11 +93,34 @@ pub(crate) fn class(pool: Pool) -> Class {
 
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
+/// The launch's named budget, 0 for none ([`press`] holds it too).
+static LAUNCH: AtomicU64 = AtomicU64::new(0);
+
+/// The memory watch's trim (`crate::memwatch`): the budget is held at
+/// `budget` bytes, or the launch's where lower (0: back to the launch's).
+/// The once-a-frame look loads it as it loads the launch's, so what this
+/// module does near the target follows with nothing added to the frame: kept
+/// mip textures dropped, empty heaps past the two kept given back, no new
+/// heap or card copy past it.
+pub(crate) fn press(budget: u64) {
+    let launch = LAUNCH.load(Relaxed);
+    ASKED.store(held(launch, budget), Relaxed);
+}
+
+/// The lower of two budgets, 0 standing for none.
+fn held(launch: u64, budget: u64) -> u64 {
+    match (launch, budget) {
+        (0, b) | (b, 0) => b,
+        (l, b) => l.min(b),
+    }
+}
+
 
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs.
 pub fn ask(budget: Option<u64>) {
+    LAUNCH.store(budget.unwrap_or(0), Relaxed);
     ASKED.store(budget.unwrap_or(0), Relaxed);
     if let Some(b) = budget {
         tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);

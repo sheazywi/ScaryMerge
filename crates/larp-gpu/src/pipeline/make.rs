@@ -183,7 +183,7 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
-    fn make(&self, worker_cpu: Option<usize>) {
+    pub(crate) fn make(&self, worker_cpu: Option<usize>) {
         self.catch_make(|| self.make_inner(worker_cpu));
     }
 

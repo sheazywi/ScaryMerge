@@ -145,7 +145,7 @@ fn acted(from: &Acted, to: &Acted) -> String {
         to.cap.map_or("none".to_owned(), |c| format!("{} MB", c >> 20)),
         d(0) >> 20,
         d(1) >> 20,
-        crate::cardmem::SPARES_TIGHT,
+        2,
         d(2),
         d(3),
     )
@@ -418,7 +418,7 @@ fn summary() -> String {
         l[L_NOTICES],
         {
             let (cap, [by_cap, for_budget]) = crate::mips::cap_and_dropped();
-            acted(&Acted::default(), &Acted { cap, totals: [by_cap, for_budget, crate::texheap::spare_cuts(), l[L_TRIMS]] })
+            acted(&Acted::default(), &Acted { cap, totals: [by_cap, for_budget, 0u64, l[L_TRIMS]] })
         },
     )
 }
@@ -557,11 +557,11 @@ fn read(at: u64, kept: &mut u64) -> Sample {
     if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
         s.commit = [m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile), m.ullTotalPageFile];
     }
-    s.pipelines = crate::pipeline::created_total();
+    s.pipelines = 0u64;
     let (cap, [by_cap, for_budget]) = crate::mips::cap_and_dropped();
     s.acted = Acted {
         cap,
-        totals: [by_cap, for_budget, crate::texheap::spare_cuts(), LAST[L_TRIMS].load(Relaxed)],
+        totals: [by_cap, for_budget, 0u64, LAST[L_TRIMS].load(Relaxed)],
     };
     s.spares = crate::texheap::blocks().map_or(0, |b| b[3]);
     let a = crate::hostmem::now();

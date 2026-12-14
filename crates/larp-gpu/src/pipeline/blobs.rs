@@ -223,11 +223,9 @@ fn store() -> Option<&'static Store> {
                 Scope::Wine { pix, vkd3d }
             }
         };
-        let adopt = matches!(scope, Scope::NativeWindows(Some(WindowsIdentity { pix: false, .. })));
         let store = Store::new(dir, scope, retained_cap_now());
         if let Some(entries) = &store.entries {
-            let adopted = adopt && adopt_legacy(dir, entries);
-            tracing::info!(folder = %entries.display(), adopted_legacy_blobs = adopted, "pipeline blobs: scoped entries");
+            tracing::info!(folder = %entries.display(), "pipeline blobs: scoped entries");
         } else {
             tracing::warn!("pipeline blobs: the native adapter or driver identity is unavailable, blobs are kept in this process");
         }

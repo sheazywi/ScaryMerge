@@ -8123,7 +8123,7 @@ impl State {
         let arguments = if kind == DISPATCH && max == 1 && count.is_none() {
             let Some(at) = arguments.checked_add(self.sr_filter_shift(p))
                 .and_then(|at| at.checked_sub(self.sr_water_resolve_back(p))) else {
-                return false;
+                return Prepare::Dropped;
             };
             at
         } else {

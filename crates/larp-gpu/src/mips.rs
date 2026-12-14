@@ -1935,6 +1935,13 @@ mod kept_cap_tests {
         assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
     }
 }
+/// [`kept_bytes`] for the memory watch (`crate::memwatch`): `None` while
+/// another thread holds the handles' lock, so it never waits.
+pub(crate) fn kept_bytes_now() -> Option<u64> {
+    let g = MIPS.try_lock().ok()?;
+    Some(g.as_ref().map_or(0, |m| m.store.kept_bytes))
+}
+
 /// The bytes of the kept textures (`crate::hostmem`'s line), under the
 /// handles' lock.
 pub(crate) fn kept_bytes() -> u64 {

@@ -672,7 +672,6 @@ fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u
 }
 
 /// The file's bytes; none for a missing file, any other error returned.
-#[cfg(test)]
 fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(bytes),
@@ -690,7 +689,6 @@ fn container_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
 
 /// The list of saved creations: empty without a file; an error other than a
 /// missing file is returned.
-#[cfg(test)]
 fn list_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
     read_or_empty(&dir.join(FILE))
 }

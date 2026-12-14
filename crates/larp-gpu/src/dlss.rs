@@ -1260,7 +1260,7 @@ pub fn prepare() -> Result<String, String> {
         rr_preset,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {} ({source}), parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {} ({source}), parameter maps with {}{}; {}",
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         layout.name,
@@ -1845,6 +1845,7 @@ fn crop_grid_padding(render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
     if rw == 0 || rh == 0 || ow == 0 || oh == 0 {
         return render;
     }
+    use larp_core::upscale::GRID;
     let padding = |side: u64, exact: u64, of: u64| {
         let fits =
             exact.is_multiple_of(of) && exact / of > 0 && side > exact / of && side - exact / of <= GRID as u64;
