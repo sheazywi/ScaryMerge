@@ -674,6 +674,7 @@ fn scheduler() -> Option<&'static Scheduler> {
             .count();
         scheduler.workers_started.store(started, Ordering::Release);
         tracing::debug!(workers = started, "dstorage: workers");
+        larp_gpu::cpus::bulk_pool("dstorage", started as _); // `LARP_BULK_CORES`
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
@@ -1654,7 +1655,20 @@ fn compressed(
     // there, through the same destination path as a decode.
     let file = file_id(request);
     let wanted = store::wanted(request, file);
-    let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
+    // (`LARP_DSTORAGE_HIT_DIRECT`) Into a transient buffer, our own memory,
+    // the record is read straight in (a bad one is decoded over). A title
+    // address keeps the copy: the kernel's read does not fault into the
+    // guards (see the plain reads in `execute`).
+    let direct = store::direct() && !store::check() && matches!(into, Some(Destination::Buffer(_)));
+    if direct && let Some(wanted) = &wanted {
+        let read = stats::timed(Phase::Store, || {
+            into_destination(request, into, size, |out| wanted.get_into(out).ok_or(INVALID_DATA))
+        });
+        if read.is_ok() {
+            return Ok(Served::Stored);
+        }
+    }
+    let stored = wanted.as_ref().filter(|_| !direct).and_then(|w| stats::timed(Phase::Store, || w.get()));
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
         let bytes = stored.bytes();
         if store::check() {

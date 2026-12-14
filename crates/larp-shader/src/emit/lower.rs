@@ -7788,69 +7788,6 @@ impl<'a> Lower<'a> {
         Ok(self.s.m.bin(c, Bin::Or, first, total))
     }
 
-    /// [`Self::half_sum`] where not every lane reaches the section, on one host wave of 64
-    /// lanes: the lanes that reach it are the ones the console has in EXEC (the section sets
-    /// EXEC to every lane before its tree), and a lane that is not there contributes its
-    /// identity, +0. The tree is the same, over the same lane numbers. On the console every
-    /// lane adds at every step, so after step k each lane holds the sum of its aligned block
-    /// of 2^(k+1) lanes, also a lane that was not in EXEC; such a lane does not run here. So
-    /// at step k the partner block's sum is read from any lane of that block that runs (all
-    /// of them hold it), and is +0 when none runs (a sum of identities), never from the one
-    /// partner lane alone: that lane may be out while others of its block are in.
-    fn half_sum_active(&mut self, x: V) -> V {
-        let c = self.cur;
-        let i32t = self.s.t.i32;
-        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
-        let yes = self.s.m.bool(true);
-        let ballot = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
-        self.s.flags |= flags::WAVE_OPS;
-        let (lo, hi) = (self.s.m.extract(c, ballot, 0), self.s.m.extract(c, ballot, 1));
-        let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
-        let (one, k31, k32, z) = (self.s.m.i32(1), self.s.m.i32(31), self.s.m.i32(32), self.s.m.i32(0));
-        let mut sum = x;
-        for step in 0..6 {
-            let c = self.cur;
-            let size = 1u32 << step;
-            // the partner block: lanes base..base+size, all in one dword of the ballot
-            let bit = self.s.m.i32(size);
-            let align = self.s.m.i32(!(size - 1));
-            let partner = self.s.m.bin(c, Bin::Xor, lane, bit);
-            let base = self.s.m.bin(c, Bin::And, partner, align);
-            let upper = self.s.m.cmp(c, pred::IUGE, base, k32);
-            let word = self.s.m.select(c, upper, hi, lo);
-            let place = self.s.m.bin(c, Bin::And, base, k31);
-            let block = self.s.m.bin(c, Bin::LShr, word, place);
-            let block = if size == 32 {
-                block
-            } else {
-                let width = self.s.m.i32((1 << size) - 1);
-                self.s.m.bin(c, Bin::And, block, width)
-            };
-            let there = self.s.m.cmp(c, pred::NE, block, z);
-            // FirstbitLo (dx.op 32): the block's first lane that runs; none: read this lane
-            // (one that is here), the read is not used
-            let first = self.s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 32, &[block]);
-            let at = self.s.m.bin(c, Bin::Add, base, first);
-            let at = self.s.m.select(c, there, at, lane);
-            let theirs = self.read_lane(sum, at);
-            let theirs = self.s.m.select(c, there, theirs, z);
-            sum = self.add_halves(sum, theirs);
-        }
-        let (high, low) = (self.s.m.i32(0xFFFF_0000), self.s.m.i32(0xFFFF));
-        let c = self.cur;
-        // (lane 0 out: read this lane, the read is not used)
-        let lane0 = self.s.m.bin(c, Bin::And, lo, one);
-        let lane0 = self.s.m.cmp(c, pred::NE, lane0, z);
-        let at = self.s.m.select(c, lane0, z, lane);
-        let first = self.read_lane(x, at);
-        // Lane 0 gives the result's high half; a lane 0 that does not run has the identity
-        // there, not whatever its register holds.
-        let first = self.s.m.select(c, lane0, first, z);
-        let first = self.s.m.bin(c, Bin::And, first, high);
-        let sum = self.s.m.bin(c, Bin::And, sum, low);
-        self.s.m.bin(c, Bin::Or, first, sum)
-    }
-
     fn run(mut self) -> Result<Lowered, Stop> {
         #[cfg(test)]
         super::shader::HEAP_HANDLES.with(|h| h.borrow_mut().clear());
@@ -9641,12 +9578,79 @@ impl<'a> Lower<'a> {
         self.f16_bits(f, rtz)
     }
 
+    /// `LARP_F16_NATIVE=1`: [`Self::f16_bits`]'s result by a shorter sequence of operations
+    /// D3D fixes exactly (integers, bit casts, `Round_ne`/`Round_z` to an integer, `fptoui`
+    /// of an integer under 2^11): the normal halves as there; below the smallest normal half
+    /// `fptoui(round(|x| * 2^24))`, the product made exactly by adding 24 to the exponent
+    /// field; the NaN as there. Proof: [`super::f16native`]'s tests (every half, a sample
+    /// of f32, every f32 behind `--ignored`).
+    fn f16_short(&mut self, f: V, rtz: bool) -> V {
+        let c = self.cur;
+        let x = self.as_int(f);
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (k13, k16) = (k(self, 13), k(self, 16));
+        let t = self.s.m.bin(c, Bin::LShr, x, k16);
+        let m = k(self, 0x8000);
+        let sign = self.s.m.bin(c, Bin::And, t, m);
+        let m = k(self, 0x7FFF_FFFF);
+        let a = self.s.m.bin(c, Bin::And, x, m);
+        // Normal halves: the exponent rebased, the mantissa rounded.
+        let bias = k(self, 0x3800_0000);
+        let rebased = self.s.m.bin(c, Bin::Sub, a, bias);
+        let normal = if rtz {
+            self.s.m.bin(c, Bin::LShr, rebased, k13)
+        } else {
+            let one = k(self, 1);
+            let lsb = self.s.m.bin(c, Bin::LShr, rebased, k13);
+            let lsb = self.s.m.bin(c, Bin::And, lsb, one);
+            let half = k(self, 0xFFF);
+            let up = self.s.m.bin(c, Bin::Add, rebased, half);
+            let up = self.s.m.bin(c, Bin::Add, up, lsb);
+            self.s.m.bin(c, Bin::LShr, up, k13)
+        };
+        let inf = k(self, 0x7C00);
+        let over = self.s.m.cmp(c, pred::IUGE, normal, inf);
+        let infinity = k(self, 0x7F80_0000);
+        let normal = if rtz {
+            // An overflow is the largest half toward zero; an infinity stays one.
+            let big = k(self, 0x7BFF);
+            let normal = self.s.m.select(c, over, big, normal);
+            let is_inf = self.s.m.cmp(c, pred::EQ, a, infinity);
+            self.s.m.select(c, is_inf, inf, normal)
+        } else {
+            // (to nearest an infinity is past the largest half too)
+            self.s.m.select(c, over, inf, normal)
+        };
+        // Below the smallest normal half: |x| * 2^24 (exact: the exponent field moved up by
+        // 24), rounded to an integer, is the half's bits; an f32 denormal gives 0.
+        let scale = k(self, 0x0C00_0000);
+        let scaled = self.s.m.bin(c, Bin::Add, a, scale);
+        let scaled = self.as_float(scaled);
+        // (DXIL unary 29 Round_z, 26 Round_ne)
+        let scaled = self.unary(if rtz { 29 } else { 26 }, scaled);
+        let den = self.s.m.cast(c, Cast::FpToUi, scaled, self.s.t.i32);
+        let min_normal = k(self, 0x3880_0000);
+        let small = self.s.m.cmp(c, pred::IULT, a, min_normal);
+        let r = self.s.m.select(c, small, den, normal);
+        // NaN: the top of its payload, quieted (as the emulation, as RDNA2 converts).
+        let is_nan = self.s.m.cmp(c, pred::IUGT, a, infinity);
+        let payload = self.s.m.bin(c, Bin::LShr, a, k13);
+        let (low10, quiet) = (k(self, 0x3FF), k(self, 0x7E00));
+        let payload = self.s.m.bin(c, Bin::And, payload, low10);
+        let nan = self.s.m.bin(c, Bin::Or, payload, quiet);
+        let r = self.s.m.select(c, is_nan, nan, r);
+        self.s.m.bin(c, Bin::Or, r, sign)
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
     /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
+        if super::f16native::f16_native_live() {
+            return self.f16_short(f, rtz);
+        }
         if !rtz {
             // The nearest-even branches below are kept as the reference this
             // conversion-free form must match; `rne_tests` compares them.
@@ -12761,7 +12765,9 @@ impl<'a> Lower<'a> {
                 // barrier is the wave's, and a wave that ended is not
                 // waited for. With `LARP_GROUP_SYNC=1` one some thread may
                 // not reach keeps its fences only (`fence_only_barriers`).
-                let mut mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+                // (`LARP_BARRIER_UAV`: only the barriers that order device memory.)
+                let fence = self.writes_uavs && self.uav_fences.as_ref().is_none_or(|f| f.contains(&(b, i)));
+                let mut mode = if fence { 1 | 2 | 8 } else { 1 | 8 };
                 // (a barrier without the wait is no meeting of the group)
                 if self.fence_only.contains(&b) {
                     mode &= !1;

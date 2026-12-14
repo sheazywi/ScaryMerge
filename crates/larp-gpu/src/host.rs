@@ -10746,13 +10746,21 @@ impl Host {
                     }
                 }
             }
-            if !can_inline || !self.copy_send_inline_graphics(number, &copies) {
+            // (`LARP_COPY_SCATTER`'s dispatches follow the copy queue: not inline then.)
+            if !can_inline || !scattered.is_empty() || !self.copy_send_inline_graphics(number, &copies) {
                 if !pieces.is_empty() && can_inline {
                     // Fallback if inline list creation failed: ensure copy_queue orders after sparse::send.
                     self.copies_behind_tiles();
                 }
                 self.copy_send_refs(number, &copies);
             }
+            if let Some((_, ref buffer)) = heap
+                && !scattered.is_empty()
+            {
+                crate::submitzones::to(crate::submitzones::Place::SmallScatter);
+                self.scatter_send(number, buffer, &mut scattered);
+            }
+            drop(scattered);
             drop(copies);
             crate::submitzones::to(crate::submitzones::Place::SmallRest);
             if !pieces.is_empty() {
@@ -21969,6 +21977,7 @@ impl Host {
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
         if !streamline
+            && !crate::xefg::on()
             && crate::dlssfg::present(
                 self,
                 &p.swap_chain,
@@ -22126,7 +22135,14 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
+                // XeSS FG's swap chain (`crate::xefg`) is told around the present.
+                if crate::xefg::presents() {
+                    crate::xefg::before_present();
+                }
                 presented(self.present_swap_chain(&p.swap_chain));
+                if crate::xefg::presents() {
+                    crate::xefg::after_present();
+                }
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -22286,7 +22302,9 @@ impl Host {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
             let queue = &self.queues[crate::queues::GRAPHICS];
-            let (swap_chain, fsr_proxy) = match proxied {
+            // Intel's XeSS frame generation, when asked, has its own swap chain.
+            let intel = crate::xefg::swap_chain(&factory, &self.device, queue, hwnd, &desc);
+            let (swap_chain, fsr_proxy) = if let Some(intel) = intel { (intel, None) } else { match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
                     (swap_chain, None)
@@ -22309,7 +22327,7 @@ impl Host {
                         None,
                     ),
                 },
-            };
+            }};
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until

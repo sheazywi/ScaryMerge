@@ -698,8 +698,6 @@ fn layout_name(layout: u32) -> String {
 pub(crate) struct Read {
     /// Entries kept, as global barriers, in the title's order.
     pub(crate) kept: Vec<Global>,
-    /// [`Read::dedup_globals`]'s set, kept for its capacity.
-    seen_globals: crate::host::FastSet<Global>,
     /// Entries dropped: SyncBefore NONE; SyncAfter NONE (SyncBefore not).
     pub(crate) dropped: [u32; 2],
     /// Whether a kept entry orders execute-indirect after it
@@ -860,16 +858,6 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
 }
 
 impl Read {
-    /// `LARP_BARRIER_DEDUP=1` (off by default): an entry the same as an
-    /// earlier one of the call is recorded once (DelusionFix 1.5.2, by way of
-    /// CNF's larp source of 2026-12-07).
-    fn dedup_globals(&mut self) {
-        if self.kept.len() > 1 {
-            self.kept.retain(|g| self.seen_globals.insert(*g));
-            crate::host::Reuse::reuse(&mut self.seen_globals);
-        }
-    }
-
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
     /// that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT gets
@@ -1274,12 +1262,6 @@ fn parse_on(v: &str) -> bool {
 pub(crate) fn scoped_copy_barriers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     switch_on("LARP_SCOPED_COPY_BARRIER", &ON)
-}
-
-/// `LARP_BARRIER_DEDUP=1` (off by default): [`Read::dedup_globals`].
-fn dedup_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    switch_on("LARP_BARRIER_DEDUP", &ON)
 }
 
 /// Records the wait `wait` of the layer's own into `list`: its global
@@ -3116,18 +3098,6 @@ mod tests {
         assert!(EXPOSURE_WAIT.known());
         assert!(!EXPOSURE_WAIT.orders_indirect());
         assert_ne!(EXPOSURE_WAIT, FULL);
-    }
-
-    #[test]
-    fn dedup_keeps_distinct_global_barriers_in_order() {
-        let one = Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_DEST, ACCESS_COPY_SOURCE] };
-        let other_access = Global { access: [ACCESS_COPY_DEST, ACCESS_COPY_DEST], ..one };
-        let other_sync = Global { sync: [SYNC_ALL, SYNC_COPY], ..one };
-        let mut read = Read { kept: vec![one, other_access, one, other_sync, other_access], ..Read::default() };
-        read.dedup_globals();
-        assert_eq!(read.kept, [one, other_access, other_sync]);
-        read.dedup_globals();
-        assert_eq!(read.kept, [one, other_access, other_sync]);
     }
 
     #[test]

@@ -137,7 +137,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.sm_performance",
         &[
             ("look.section.sm_cpu_scheduling", &["+sm_preload_threads", "+sm_subrender_workers"]),
-            ("look.section.sm_rasterization", &["+sm_shader_pack", "+sm_aniso16", "+sm_vrs", "+sm_barrier_dedup", "+sm_scoped_copy_barrier"]),
+            ("look.section.sm_rasterization", &["+sm_shader_pack", "+sm_aniso16", "+sm_vrs", "+sm_scoped_copy_barrier"]),
             ("look.section.sm_shader_cache", &["+sm_pipeline_blobs", "+sm_pipeline_blobs_memory_mb", "+sm_warm_manifest", "+sm_keep_drawn_pipelines"]),
         ],
     ),

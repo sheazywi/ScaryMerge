@@ -59,6 +59,7 @@ thread_local! {
 
 /// Sets the first-person view switch (`crate::settings`).
 pub fn set(on: bool) {
+    larp_gpu::framewarp::set_first_person(on);
     NATIVE_SYNC.store(SYNC_NONE, Ordering::Release);
     ON.store(on, Ordering::Release);
 }
@@ -253,11 +254,13 @@ unsafe fn step_view_state(vs: *mut u8, layout: &ViewStateLayout, ops: &ViewState
                 if mode == THIRD_PERSON {
                     if !blocked_for_entry {
                         ON.store(true, Ordering::Release);
+                        larp_gpu::framewarp::set_first_person(true);
                         APPLIED.store(true, Ordering::Relaxed);
                         NATIVE_SYNC.store(SYNC_ON, Ordering::Release);
                     }
                 } else {
                     ON.store(false, Ordering::Release);
+                    larp_gpu::framewarp::set_first_person(false);
                     APPLIED.store(false, Ordering::Relaxed);
                     NATIVE_SYNC.store(SYNC_OFF, Ordering::Release);
                 }

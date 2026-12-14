@@ -370,31 +370,6 @@ fn submit_cut(this: This, lists: &[This]) {
     release_held(Releaser::Queue);
 }
 
-/// `LARP_SUBMIT_SPLIT=N` (off: 0): a title submission's lists that run at
-/// once go to the card N title lists at a time, each part a submission of
-/// its own, so the card starts on the first part while the next is
-/// prepared.
-fn split_most() -> usize {
-    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| {
-        let most = std::env::var("LARP_SUBMIT_SPLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        if most > 0 {
-            tracing::info!(most, "queues: title submissions sent in parts of at most this many lists (LARP_SUBMIT_SPLIT)");
-        }
-        most
-    })
-}
-
-/// `lists` in parts of at most `most` (0: whole). Whole if a list is in it
-/// twice: `crate::list::detach` takes a list's host side once per call.
-fn split<T: PartialEq>(lists: &[T], most: usize) -> std::slice::Chunks<'_, T> {
-    let twice = || lists.iter().enumerate().any(|(i, l)| lists[..i].contains(l));
-    if most == 0 || lists.len() <= most || twice() {
-        return lists.chunks(lists.len().max(1));
-    }
-    lists.chunks(most)
-}
-
 /// Adds `what()` to what the queue holds, if it holds anything (it waits
 /// for a fence): whether it was added.
 fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
@@ -1463,27 +1438,6 @@ const fn queue_table(newer: bool) -> [*const (); 38] {
 
 static FUNCTIONS: Table<38> = Table(queue_table(false));
 static NEWER_FUNCTIONS: Table<38> = Table(queue_table(true));
-
-#[cfg(test)]
-mod split_tests {
-    use super::split;
-
-    fn sizes(lists: &[u32], most: usize) -> Vec<usize> {
-        split(lists, most).map(<[u32]>::len).collect()
-    }
-
-    #[test]
-    fn parts_of_at_most_most() {
-        assert_eq!(sizes(&[1, 2, 3, 4, 5], 2), [2, 2, 1]);
-        assert_eq!(sizes(&[1, 2, 3, 4, 5], 0), [5]);
-        assert_eq!(sizes(&[1, 2, 3], 8), [3]);
-    }
-
-    #[test]
-    fn a_list_in_it_twice_keeps_it_whole() {
-        assert_eq!(sizes(&[1, 2, 3, 1], 2), [4]);
-    }
-}
 
 #[cfg(test)]
 mod tests {

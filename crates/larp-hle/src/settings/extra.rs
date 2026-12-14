@@ -208,7 +208,6 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "sm_xefg", store: Store::Menu, values: &[("0", "Off"), ("2", "2x"), ("3", "3x"), ("4", "4x")], first: Some("LARP_XESS_FG") },
     Start { key: "sm_aniso16", store: Store::Menu, values: OFF_ON, first: Some("LARP_ANISO_16") },
     Start { key: "sm_vrs", store: Store::Menu, values: OFF_ON, first: Some("LARP_VRS") },
-    Start { key: "sm_barrier_dedup", store: Store::Menu, values: OFF_ON, first: Some("LARP_BARRIER_DEDUP") },
     Start { key: "sm_scoped_copy_barrier", store: Store::Menu, values: OFF_ON, first: Some("LARP_SCOPED_COPY_BARRIER") },
     Start { key: "sm_pipeline_blobs", store: Store::Menu, values: ON_OFF, first: Some("LARP_PIPELINE_BLOBS") },
     Start { key: "sm_pipeline_blobs_memory_mb", store: Store::Menu, values: &[("default", "menu.value.default"), ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024")], first: Some("LARP_PIPELINE_BLOBS_MEMORY_MB") },

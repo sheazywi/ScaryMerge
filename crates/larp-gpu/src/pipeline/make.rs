@@ -2210,28 +2210,18 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    // The world's load (after the menu's hold, before the render phases):
-    // kept once made (`LARP_KEEP_WORLD_LOAD`, on unless `0`). Otherwise these
-    // are made and let go with nothing asking, and the world's first frames
-    // make them again at their draws (139 in the first second of one run, a
-    // 1.6 s frame).
-    if keep_world_load()
-        && !p.computes()
-        && in_world_load(
-            PHASES_HOOKED.load(Ordering::Relaxed),
-            HOLD.load(Ordering::Relaxed),
-            PHASES_DONE.load(Ordering::Relaxed),
-            HOLD_ENDED_MS.load(Ordering::Relaxed),
-            crate::host::now_ms(),
-        )
-        && world_load_admits(&p)
+    if first_draw()
+        && crate::cpus::WARM_OVER.load(Ordering::Relaxed)
+        && p.made.get().is_none()
+        && !p.shaders.is_empty()
+        && super::skipped_shader(&p.shaders).is_none()
     {
         // Kept when made, as a used one is, so its first draw finds it.
         p.world.store(true, Ordering::Relaxed);
         start(&p, REQUESTED);
     } else {
         // The world's load (after the menu's hold, before the render phases):
-        // kept once made (`LARP_KEEP_WORLD_LOAD=1`, opt-in). Otherwise these
+        // kept once made (`LARP_KEEP_WORLD_LOAD`, on unless `0`). Otherwise these
         // are made and let go with nothing asking, and the world's first frames
         // make them again at their draws (139 in the first second of one run, a
         // 1.6 s frame).
@@ -2606,6 +2596,8 @@ const HOLD_EMPTY: Duration = Duration::from_secs(3);
 fn end_hold() -> bool {
     note_hold_ended();
     HOLD.store(false, Ordering::Relaxed);
+    // The menu's warm is done: `LARP_BULK_CORES=after_warm` and `LARP_FIRST_DRAW` start.
+    crate::cpus::WARM_OVER.store(true, Ordering::Relaxed);
     INPUT.release()
 }
 
@@ -3603,6 +3595,7 @@ fn workers() -> bool {
         let mut running = false;
         guard_start();
         let (steady, while_held) = worker_count();
+        crate::cpus::bulk_pool("pipeline makers", while_held);
         #[cfg(all(windows, target_arch = "x86_64"))]
         let plan = affinity::plan(while_held);
         for index in 0..while_held {

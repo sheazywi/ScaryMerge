@@ -341,8 +341,6 @@
         "look.start.sm_audio_gain.label": "Game volume",
         "look.start.sm_audio_lock.about": "Request that Windows keep audio pages resident. This can use up to 1 GiB of physical memory.",
         "look.start.sm_audio_lock.label": "Keep audio in RAM",
-        "look.start.sm_barrier_dedup.about": "Experimental. Remove repeated GPU synchronization requests in a batch. Turn off if rendering regresses.",
-        "look.start.sm_barrier_dedup.label": "Skip duplicate barriers",
         "look.start.sm_bypass_game_taa.about": "Bypass the game's own temporal smoothing. Check fine edges and motion after changing this.",
         "look.start.sm_bypass_game_taa.label": "Bypass built-in TAA",
         "look.start.sm_card_reserve_mb.about": "GimzzyLarp. Reserve this many MiB of spare texture heap space near the VRAM target.",

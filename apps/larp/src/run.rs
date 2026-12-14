@@ -343,6 +343,9 @@ pub fn run(
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mapmouse::install(image.base()) };
+    // The pause menu's Exit Game (`exit_game`, off by default; build 1.0.2.1).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::exitgame::install(&hash, image.base()) };
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());

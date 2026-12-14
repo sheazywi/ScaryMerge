@@ -642,7 +642,15 @@ pub extern "system" fn CreateThread(
     if thread.is_null() {
         return thread;
     }
-    bind(thread, Side::Title);
+    if sorted {
+        // (Before it runs: its priority under `1` too.)
+        let (class, detail) = recordside::title_class(original.0, original.1);
+        recordside::register(thread, class, detail, true);
+        recordside::created(thread, class);
+        bind_class(thread, Side::Title, class);
+    } else {
+        bind(thread, Side::Title);
+    }
     if !resume_created_thread(
         thread,
         flags,

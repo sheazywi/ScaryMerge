@@ -177,6 +177,11 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
     }
     let mut live = live();
     let ok = commit_and_track(&mut live, &COUNTS[0], &COUNTS[1], at, len, |from, bytes| {
+        // `LARP_WC_KEEP`: pages a free kept committed serve it with no host call, and
+        // leave the kept ranges either way (a kept page is never under a live allocation).
+        if keep_on() && kept_take(from, from + bytes) {
+            return true;
+        }
         let started = std::time::Instant::now();
         // SAFETY: pages of the heap's reservation; committing a committed page
         // leaves it as it is.

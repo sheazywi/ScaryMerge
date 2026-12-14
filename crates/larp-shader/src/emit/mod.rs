@@ -1092,7 +1092,11 @@ fn emit_hashed(
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: emit");
-    ir::with_gone(by_hash::stripped_gone_of(hash), || {
+    // `LARP_INTERP_HIGH_HALF` (report or 1): the program's f16 interpolations counted once.
+    if interphigh::interp_high_half() != interphigh::InterpHigh::Off {
+        interphigh::scan(hash, native.stage, p);
+    }
+    ir::with_gone(by_hash::stripped_gone_of(hash), || ir::with_loops_open(by_hash::loops_open_of(hash), || {
         let rewritten = (native.stage == HwStage::Cs)
             .then(|| ir::reconverge_entry_barrier(p))
             .flatten()
@@ -1122,7 +1126,7 @@ fn emit_hashed(
             }
             r => r,
         }
-    })
+    }))
 }
 
 /// [`emit`]: the forms tried.

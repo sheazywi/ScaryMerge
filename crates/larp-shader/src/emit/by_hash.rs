@@ -89,7 +89,14 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 /// [`code_rules`] of a program whose code has `len` bytes and [`code_key`] `fnv`.
 fn code_rules_for_key(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     let wave32 = super::host_uses_wave32();
+    let asked = super::postfx::asked();
+    let opt_in = [
+        (asked.vignette, NO_VIGNETTE),
+        (asked.gradient, NO_SCREEN_GRADIENT_DM),
+        (no_lens_flare(), NO_LENS_FLARE),
+    ];
     CODE.iter()
+        .chain(opt_in.into_iter().filter(|&(on, _)| on).flat_map(|(_, entries)| entries))
         .filter(move |r| r.every_host || wave32)
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -513,6 +520,22 @@ pub(super) fn opt_passes_of(h: u64) -> Option<u32> {
 
 pub(super) fn stripped_gone_of(h: u64) -> bool {
     STRIPPED_GONE.contains(&h)
+}
+
+/// Programs of [`STRIPPED_GONE`] whose stripped forms also leave out the cautious half of the
+/// stall guard (`ir::loops_open`): the tiled shadow programs, which keep skips to it and fall
+/// to the approximate local-waves form with them (5 each in the first three). Their marks already end every loop
+/// of a region for a wave with no lane left. Keyed by hash so that the water program the guard
+/// was written for (CS_TransmissionVolumetrics_Tiled, dark 8 x 8 slabs without it) keeps it.
+pub(super) const LOOPS_OPEN: &[u64] = &[
+    0xd7db57731ada919b, // CS_ShadowRenderTiledCascadesAlphaPPPC
+    0xb4b0427232707598, // CS_ShadowRenderTiledMiscHairPPPC
+    0xabd7a22106898c66, // CS_ShadowRenderTiledMiscHairAlphaPPPC
+];
+
+/// Whether the program with hash `h` is one of [`LOOPS_OPEN`].
+pub(super) fn loops_open_of(h: u64) -> bool {
+    LOOPS_OPEN.contains(&h)
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
