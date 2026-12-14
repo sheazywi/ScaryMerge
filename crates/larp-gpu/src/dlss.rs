@@ -177,7 +177,7 @@ fn asked_for() -> u64 {
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
 pub fn ask_upscaler(which: Option<u32>) {
-    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO)).unwrap_or(DEFAULT);
+    let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | DLSS_RR)).unwrap_or(DEFAULT);
     ASKED_UPSCALER.store(which, Relaxed);
 }
 
@@ -342,7 +342,7 @@ pub fn answers() -> bool {
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     let asked = f64::from(f32::from_bits(taken() as u32));
     let scale = larp_core::upscale::lit_scale(width, height, asked);
-    let size = larp_core::upscale::scaled_size(width, height, scale);
+    let size = scaled_size(width, height, scale, upscaler_of(taken()));
     if scale < asked {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -357,6 +357,20 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
         }
     }
     size
+}
+
+/// The render size at `scale` of an output: whole 16-pixel tiles
+/// ([`larp_core::upscale::scaled_size`]), except DLSS at full scale with
+/// `LARP_NATIVE_DLAA` on (the default), which needs the exact output
+/// rectangle (VODKA #807).
+fn scaled_size(width: i32, height: i32, scale: f64, backend: u32) -> (i32, i32) {
+    static NATIVE: OnceLock<bool> = OnceLock::new();
+    if backend == DLSS && scale == 1.0 && width > 0 && height > 0
+        && *NATIVE.get_or_init(|| larp_core::switch::on_by_default("LARP_NATIVE_DLAA"))
+    {
+        return (width, height);
+    }
+    larp_core::upscale::scaled_size(width, height, scale)
 }
 
 /// The title's render scale as the settings set it, for its own temporal
@@ -450,6 +464,7 @@ mod own_scale_tests {
 
 #[test]
 fn reflection_tiles_and_native_dlaa() {
+    // 3440 x 0.58 = 1995.2, nearest 16: 2000. 1440 x 0.58 = 835.2: 832.
     assert_eq!(scaled_size(3440, 1440, 0.58, DLSS), (2000, 832));
     assert_eq!(scaled_size(1920, 1080, 1.0, DLSS), (1920, 1080));
     assert_eq!(scaled_size(1920, 1080, 0.5, DLSS), (960, 544));

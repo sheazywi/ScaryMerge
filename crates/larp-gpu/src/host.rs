@@ -25949,12 +25949,12 @@ pub(crate) mod pix_test_support {
         }
 
         // Oversized capacity above KEEP_BYTES is dropped by `Reuse::reuse()`.
-        let over_limit = (super::KEEP_BYTES / std::mem::size_of::<usize>()) + 1024;
+        let over_limit = (super::keep_bytes() / std::mem::size_of::<usize>()) + 1024;
         {
             let mut sent = super::SentObjects::new();
             assert!(sent.insert(0x1));
             sent.0.as_mut().unwrap().reserve(over_limit);
-            assert!(sent.0.as_ref().unwrap().capacity() * std::mem::size_of::<usize>() > super::KEEP_BYTES);
+            assert!(sent.0.as_ref().unwrap().capacity() * std::mem::size_of::<usize>() > super::keep_bytes());
         }
         let trimmed_cap = super::SENT_OBJECTS.with(|c| c.borrow().capacity());
         assert_eq!(trimmed_cap, 0, "expected Reuse::reuse() to drop allocation > KEEP_BYTES");

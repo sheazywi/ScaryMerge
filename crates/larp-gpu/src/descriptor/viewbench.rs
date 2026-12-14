@@ -16,6 +16,7 @@ fn fresh() -> Views {
         by_resource: std::collections::BTreeMap::new(),
         shapes: 0,
         ownerless: std::collections::VecDeque::new(),
+        asked_again: Vec::new(),
     }
 }
 

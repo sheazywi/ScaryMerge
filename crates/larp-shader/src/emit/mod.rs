@@ -317,16 +317,6 @@ pub fn i64_compare_dwords() -> bool {
     amd_switch(&ASKED, "LARP_I64_COMPARE_DWORDS")
 }
 
-/// `LARP_BVH_FENCES`: in the console's ray-tracing structure builder (the programs that read a
-/// spilled user-data table, `crate::spill::is_spilled`), a device memory fence before each
-/// buffer or global atomic, so the node writes before it are seen by other groups first. On by
-/// default on AMD cards ([`amd_default`]; Belobug's AMD fork 72e748ea, Darner
-/// `builder_fences`, homie amd-test 63a8adf4b).
-pub fn bvh_fences() -> bool {
-    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    amd_switch(&ASKED, "LARP_BVH_FENCES")
-}
-
 #[cfg(test)]
 #[test]
 fn amd_switches_default_on_amd_windows_only() {

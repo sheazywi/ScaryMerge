@@ -2247,7 +2247,7 @@ mod packed_bgr_tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod photo_tests {
     use super::{Texel, photo_rows, png};
     use windows::Win32::Graphics::Dxgi::Common::*;
 

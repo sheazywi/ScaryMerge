@@ -226,7 +226,9 @@ mod tests {
 
     #[test]
     fn corner_presets_keep_their_margins() {
-        assert_eq!(place_at(corner_of("top-left"), (350, 48), (2560, 1440), 22), (22, 22));
+        // ScaryMerge: the top-left panel sits 8% of the height lower (1440 x 8% = 115), clear
+        // of the health, stamina and focus bars.
+        assert_eq!(place_at(corner_of("top-left"), (350, 48), (2560, 1440), 22), (22, 137));
         assert_eq!(place_at(corner_of("top-right"), (350, 48), (2560, 1440), 22), (2188, 22));
         assert_eq!(place_at(corner_of("bottom-left"), (350, 48), (2560, 1440), 22), (22, 1370));
         assert_eq!(place_at(corner_of("bottom-right"), (350, 48), (2560, 1440), 22), (2188, 1370));

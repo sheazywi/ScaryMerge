@@ -2977,7 +2977,7 @@ mod tests {
                 if super::super::ended_count() != old_count
                     && let Ok(views) = super::super::VIEWS.try_lock()
                 {
-                    break views.list[idx as usize].1 != generation;
+                    break views.list.generation(idx) != Some(generation);
                 }
                 if std::time::Instant::now() >= deadline {
                     break false;

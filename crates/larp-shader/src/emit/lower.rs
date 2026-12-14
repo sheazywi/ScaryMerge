@@ -12735,15 +12735,6 @@ impl<'a> Lower<'a> {
             }
             return Ok(());
         }
-        if (name.starts_with("buffer_atomic") || name.starts_with("global_atomic"))
-            && super::bvh_fences()
-            && crate::spill::is_spilled(self.x.native)
-        {
-            // a device memory fence first (`super::bvh_fences`, AMD)
-            let mode = self.s.m.i32(2);
-            let void = self.s.t.void;
-            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
-        }
         if let Some(s) = super::sites::Synthetic::of(&inst.machine) {
             return self.synthetic(inst, b, i, s).map_err(|why| unsupported(offset, why));
         }

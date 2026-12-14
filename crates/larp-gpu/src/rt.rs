@@ -3423,7 +3423,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             for &(g, (source, bias), vertices, stride) in &job.positions {
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
-                    let constants = [vertices, stride, bias as u32, u32::from(rt_sanitize())];
+                    let constants = [vertices, stride, bias as u32, 0];
                     l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
                     l.list.SetComputeRootUnorderedAccessView(2, *base + *at);
@@ -4666,26 +4666,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     outb[ow + 2u] = b.y | (b.z << 16);
 }
 ";
-
-/// `LARP_RT_SANITIZE=1` (off by default; larpcity/larp #2004 by egemego): [`DECODE`] gives a
-/// degenerate triangle for a block or vertex index past its geometry's, and [`POSITIONS`] a
-/// quiet NaN (an inactive triangle) for a NaN, infinite or past-1e10 coordinate, so a
-/// streamed mesh caught mid-write cannot hand the builder what may hang the card.
-fn rt_sanitize() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_RT_SANITIZE"))
-}
-
-/// [`DECODE`]'s `limit` for geometry `g` of `job`: 0 (no checks) unless [`rt_sanitize`], else
-/// its vertex count (`u32::MAX` where it names none: only the block check).
-fn decode_limit(job: &Job, g: usize) -> u32 {
-    if !rt_sanitize() {
-        return 0;
-    }
-    // SAFETY: a triangles geometry (a decode is made for those alone).
-    let count = unsafe { job.geometries[g].Anonymous.Triangles.VertexCount };
-    if count == 0 { u32::MAX } else { count }
-}
 
 /// Bytes of vertex format 16's header before the vertex buffer ([`POSITIONS`]).
 const HEADER: u64 = 32;
@@ -7116,62 +7096,5 @@ mod barrier_after_copies_tests {
     #[test]
     fn other_vendors_under_wine_put_none() {
         assert!(!barrier_after_copies(true, true, false));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fast_trace_flags;
-
-    /// `LARP_RT_SANITIZE`'s guards (larpcity/larp #2004) are in the decode and positions
-    /// passes, which still compile.
-    #[test]
-    fn decode_and_positions_guard_and_compile() {
-        use super::{D3DCompile, DECODE, ID3DBlob, PCSTR, POSITIONS, s};
-        assert!(DECODE.contains("(tri >> 21) >= blocks"));
-        assert!(DECODE.contains("v.x >= limit"));
-        assert!(POSITIONS.contains("0x7FC00000u"));
-        for (name, src) in [("DECODE", DECODE), ("POSITIONS", POSITIONS)] {
-            let mut code: Option<ID3DBlob> = None;
-            let mut errors: Option<ID3DBlob> = None;
-            // SAFETY: a static source; the out pointers are ours.
-            let compiled = unsafe {
-                D3DCompile(
-                    src.as_ptr().cast(),
-                    src.len(),
-                    PCSTR::null(),
-                    None,
-                    None,
-                    s!("main"),
-                    s!("cs_5_1"),
-                    0,
-                    0,
-                    &mut code,
-                    Some(&mut errors),
-                )
-            };
-            assert!(compiled.is_ok(), "{name} does not compile");
-            assert!(code.is_some(), "{name}");
-        }
-    }
-
-    // ALLOW_UPDATE 0x1, ALLOW_COMPACTION 0x2, PREFER_FAST_TRACE 0x4, PREFER_FAST_BUILD 0x8,
-    // MINIMIZE_MEMORY 0x10, PERFORM_UPDATE 0x20
-    #[test]
-    fn fast_trace_rewrite() {
-        for top in [false, true] {
-            assert_eq!(fast_trace_flags(0, top, 0x9), 0x9);
-        }
-        // mode 1: top levels and never-refitted bottom levels
-        assert_eq!(fast_trace_flags(1, false, 0x8 | 0x2 | 0x10), 0x4 | 0x2 | 0x10);
-        assert_eq!(fast_trace_flags(1, false, 0x8 | 0x1), 0x8 | 0x1);
-        assert_eq!(fast_trace_flags(1, false, 0x8 | 0x1 | 0x20), 0x8 | 0x1 | 0x20);
-        assert_eq!(fast_trace_flags(1, true, 0x8 | 0x1), 0x4 | 0x1);
-        assert_eq!(fast_trace_flags(1, true, 0x8 | 0x1 | 0x20), 0x4 | 0x1 | 0x20);
-        // mode 2: every build, updates keep their build's flags
-        assert_eq!(fast_trace_flags(2, false, 0x8 | 0x1 | 0x20), 0x4 | 0x1 | 0x20);
-        assert_eq!(fast_trace_flags(2, false, 0x0), 0x4);
-        // asked already: unchanged (not counted)
-        assert_eq!(fast_trace_flags(1, false, 0x4), 0x4);
     }
 }

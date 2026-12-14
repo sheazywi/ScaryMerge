@@ -604,6 +604,9 @@ struct Views {
     /// [`ownerless_cap`] is set: a placed view that no longer fits in a
     /// record becomes one of these, and nothing else ever frees it.
     ownerless: std::collections::VecDeque<(u32, u32)>,
+    /// One bit an entry: an entry of [`Views::ownerless`] asked for again
+    /// since it was queued or last passed over ([`Views::entry_kept`]).
+    asked_again: Vec<u64>,
 }
 
 static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
@@ -612,6 +615,7 @@ static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     by_resource: std::collections::BTreeMap::new(),
     shapes: 0,
     ownerless: std::collections::VecDeque::new(),
+    asked_again: Vec::new(),
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
@@ -1060,7 +1064,16 @@ impl Views {
         let (words, ownerless) = match self.index.entry(view) {
             std::collections::btree_map::Entry::Occupied(there) => {
                 let i = *there.get();
-                return [i, self.list.written_again(i)];
+                let generation = self.list.written_again(i);
+                let view = there.key();
+                if cap != 0 && view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..)) {
+                    let at = i as usize / 64;
+                    if self.asked_again.len() <= at {
+                        self.asked_again.resize(at + 1, 0);
+                    }
+                    self.asked_again[at] |= 1u64 << (i % 64);
+                }
+                return [i, generation];
             }
             std::collections::btree_map::Entry::Vacant(place) => {
                 let view = place.key();
@@ -1074,24 +1087,42 @@ impl Views {
             }
         };
         if ownerless {
-            self.ownerless.push_back((words[0], words[1]));
+            let new = (words[0], words[1]);
+            // The entry may be a freed one, whose bit says nothing of this view.
+            self.take_asked_again(new.0);
+            self.ownerless.push_back(new);
             let mut looks = 0;
-            while self.ownerless.len() > cap && looks < OWNERLESS_LOOKS {
+            while cap != 0 && self.ownerless.len() > cap && looks < OWNERLESS_LOOKS {
                 looks += 1;
                 let (i, generation) = self.ownerless.pop_front().expect("longer than cap");
-                if let Some(held) = aged
-                    && (self.list.take_used(i, generation) || held(i, generation))
-                {
+                // Asked for again since queued (a second chance, larpcity #3237), or
+                // with the table trim still used.
+                let asked = self.take_asked_again(i) && self.list.get(i).is_some_and(|(_, g)| g == generation);
+                let used = aged.is_some_and(|held| self.list.take_used(i, generation) || held(i, generation));
+                if used {
                     entries::count(entries::KEPT_AS_USED);
+                }
+                // The new one is never the one passed over to.
+                if asked || used || (i, generation) == new {
                     self.ownerless.push_back((i, generation));
                     continue;
                 }
                 self.free_ownerless(i, generation);
             }
         }
-        self.ownerless.push_back((words[0], words[1]));
         FILL[1].store(self.ownerless.len() as u64, std::sync::atomic::Ordering::Relaxed);
         words
+    }
+
+    /// Whether entry `i` was asked for again since the last look; clears it.
+    fn take_asked_again(&mut self, i: u32) -> bool {
+        let bit = 1u64 << (i % 64);
+        let Some(word) = self.asked_again.get_mut(i as usize / 64) else {
+            return false;
+        };
+        let asked = *word & bit != 0;
+        *word &= !bit;
+        asked
     }
 
     /// Frees entry `i` if it still holds the view it had at `generation`
@@ -1744,6 +1775,7 @@ pub(crate) fn forget(resource: usize) {
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
     let mut log = None;
+    let mut staged = Vec::new();
     views.forget_resource(resource, |i, generation| {
         let ended = log.get_or_insert_with(|| ENDED.lock().unwrap_or_else(|e| e.into_inner()));
         if ended.len() == ENDED_LOG {
@@ -1753,8 +1785,15 @@ pub(crate) fn forget(resource: usize) {
         ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
         // Under the lock: a staged view made of the entry after this asks
         // for its generation and finds the new one.
-        stage::forgot(i, generation);
+        if stage::forgot(i, generation) {
+            staged.push((i, generation));
+        }
     });
+    // `take_kept` may hold `e.kept` while locking `VIEWS` in `view_at`, so
+    // entry retirement must happen after dropping `VIEWS`.
+    drop(log);
+    drop(views);
+    stage::retire_released(&staged);
 }
 
 /// The view the record words `i` and `generation` name: the one they hold
@@ -2356,15 +2395,39 @@ mod placed_tests {
         assert_eq!(views.entry_kept(View::Constant(1 << 50, 256), 2, None), first);
         let third = views.entry_kept(View::Constant(3 << 50, 256), 2, None);
         assert_eq!(views.ownerless.len(), 2);
-        // The oldest went: its entry moved to a new generation and was reused.
-        assert_ne!(views.list.generation(first[0]), Some(first[1]));
-        assert!(!views.index.contains_key(&View::Constant(1 << 50, 256)));
-        assert_eq!(views.index.get(&View::Constant(2 << 50, 256)), Some(&second[0]));
+        // The oldest was asked for again, so the next oldest went (#3237): its entry
+        // moved to a new generation and was reused.
+        assert_ne!(views.list.generation(second[0]), Some(second[1]));
+        assert!(!views.index.contains_key(&View::Constant(2 << 50, 256)));
+        assert_eq!(views.index.get(&View::Constant(1 << 50, 256)), Some(&first[0]));
         assert_eq!(views.index.get(&View::Constant(3 << 50, 256)), Some(&third[0]));
         // A view of a resource is never counted; cap 0 keeps all.
         views.entry_kept(View::Shader(0x1000, None), 2, None);
         views.entry_kept(View::Constant(4 << 50, 256), 0, None);
         assert_eq!(views.ownerless.len(), 2);
+    }
+
+    /// Larpcity's #3237: past the cap the oldest view not asked for again goes.
+    #[test]
+    fn past_the_cap_the_oldest_view_not_asked_for_again_goes() {
+        let view = |n: u64| View::Constant(0x1_0000 + n * 256, 256);
+        let mut views = test_views(true);
+        for n in 0..4 {
+            views.entry_kept(view(n), 4, None);
+        }
+        views.entry_kept(view(0), 4, None);
+        views.entry_kept(view(4), 4, None);
+        assert!(views.index.contains_key(&view(0)), "a view asked for again keeps its entry");
+        assert!(!views.index.contains_key(&view(1)));
+        assert!(views.index.contains_key(&view(4)));
+        assert_eq!(views.ownerless.len(), 4);
+        // Every older one asked for again: the oldest goes, not the new one.
+        for n in [0, 2, 3, 4] {
+            views.entry_kept(view(n), 4, None);
+        }
+        views.entry_kept(view(5), 4, None);
+        assert!(views.index.contains_key(&view(5)));
+        assert_eq!(views.ownerless.len(), 4);
     }
 
     fn test_views(give_back: bool) -> Views {
@@ -2374,6 +2437,7 @@ mod placed_tests {
             by_resource: std::collections::BTreeMap::new(),
             shapes: 0,
             ownerless: std::collections::VecDeque::new(),
+            asked_again: Vec::new(),
         }
     }
 

@@ -19,9 +19,13 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("constcheck", "diagnostics-only constant buffer content validation"),
     ("copyback", "runtime GPU-to-CPU staging readbacks"),
     ("copystat", "allocation/copy statistics counters"),
+    ("cpus", "runtime CPU placement and pool sizes of background threads"),
     ("cullfirst", "runtime-only classification of dependent culling shader pipelines and their skip guard"),
     ("dlss", "upscaler dispatch runtime state, not shader/PSO naming"),
     ("finals", "present/final-target tracking and shutdown checks"),
+    ("hdr", "swap chain HDR output and display queries at run time"),
+    ("gbuffer", "runtime watch of the bound G-buffer targets for DLSS Ray Reconstruction"),
+    ("vrs", "runtime shading-rate calls on command lists, not PSO descriptions"),
     ("frame", "frame counters, pacing, and present hooks"),
     ("heapfeed", "runtime descriptor copy batching into GPU heaps"),
     ("heaps", "descriptor heap allocation pools, not descriptor limits in translation"),
@@ -83,6 +87,8 @@ fn is_test_only_file(rel: &str) -> bool {
     rel.ends_with("/tests.rs")
         || rel.ends_with("_tests.rs")
         || rel.ends_with("_test.rs")
+        // ScaryMerge's view-table benchmark, `#[cfg(test)]` in descriptor.rs.
+        || rel == "descriptor/viewbench.rs"
 }
 
 fn strip_comments_and_strings(text: &str) -> String {
@@ -602,6 +608,15 @@ fn translator_setters_are_all_hashed_in_translation_settings() {
         .expect("settings_digest() in shader_cache.rs");
 
     for setter in &setters {
+        // ScaryMerge's: two AMD switches default by the maker; their answers are keyed
+        // under `extra_switches`.
+        if setter == "set_host_vendor" {
+            for effective in ["mad64_carry_dwords", "i64_compare_dwords"] {
+                assert!(capture.contains(&format!("larp_shader::emit::{effective}()")));
+            }
+            assert!(hash.contains("settings.extra_switches"));
+            continue;
+        }
         let getter = expected_getters
             .get(setter.as_str())
             .unwrap_or_else(|| panic!("untracked `larp_shader::emit::{setter}` call in larp-gpu"));
