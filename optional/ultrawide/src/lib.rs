@@ -1,4 +1,4 @@
-//! GTA VI ultrawide mod for any VIctory build: drop this dxgi.dll next to victory.exe.
+//! Ultrawide mod for the title, for any VIctory build: drop this dxgi.dll next to victory.exe.
 //! Options (uw-options.ini, created on first start): res_x/res_y, borderless_fullscreen, fov_scale. Anything left
 //! empty has no effect. Linux/Proton needs WINEDLLOVERRIDES=dxgi=n,b ; Windows needs nothing.
 #![allow(unsafe_code)]

@@ -1,6 +1,6 @@
 # VI-Ultrawide
 
-A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI (v1.0.2.1), with a properly scaled HUD. It works with the GTA VI PC ports: VIctory, CNF / LARP, PengVIn and Mandy / Leonida, and their forks. It changes nothing in the ports themselves.
+A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to the title (v1.0.2.1), with a properly scaled HUD. It works with the the title's PC ports: VIctory, CNF / LARP, PengVIn and Mandy / Leonida, and their forks. It changes nothing in the ports themselves.
 
 <p align="center">
   <img src="docs/21x9-hud.jpg" width="100%" alt="21:9, 3440x1440, first person at the wheel with the HUD">
@@ -94,7 +94,7 @@ A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI 
 
 ## Install
 
-The DLLs go next to the fork executable you actually launch, **not** in the GTA VI game folder.
+The DLLs go next to the fork executable you actually launch, **not** in the the title game folder.
 
 <details>
 <summary><b>Option 1: DLL Loader (recommended)</b></summary>

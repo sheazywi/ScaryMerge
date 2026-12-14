@@ -289,7 +289,7 @@ From larpcity/larp (the main larp project, GPL-3.0-or-later), its fixes after ga
 - **Ultrawide:** native 2560x1080, 3440x1440, 5120x1440 or your monitor's size; black bars for 16:9 on wide
   screens; HUD placement and scale (live in F10); the F10 menu keeps its shape.
 - **First-person view** (F7, F10 menu, launcher row).
-- **Intro:** play or skip the Rockstar intro (launcher row), or skip every movie (`LARP_SKIP_BINK`).
+- **Intro:** play or skip the publisher intro (launcher row), or skip every movie (`LARP_SKIP_BINK`).
 - **Picture switches** (all off by default, launcher rows): screen gradient, screen overlay, depth of field
   (from Darner PR #483) and lens flare.
 - **Audio:** volume boost or cut (`LARP_AUDIO_GAIN`, 0.25-4) and reverb off (`LARP_AUDIO_REVERB=0`).

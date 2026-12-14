@@ -1,4 +1,4 @@
-larp-dilih: CNF's larp (release build) for GTA VI, Xbox Series files, with DropItLikeItsHot's changes.
+larp-dilih: CNF's larp (release build) for an Xbox Series title's files, with DropItLikeItsHot's changes.
 BUILD.txt says which commit this is. You need your own copy of the game; nothing of it is in here.
 
 New here? Read HOW-TO-PLAY.txt first.

@@ -371,7 +371,7 @@ pub fn switch_mentions(msg: &str) -> Vec<(String, String)> {
 }
 
 /// One window caption from shots.log:
-/// `   3.0s ok True 2458 x 1353 mem 7355 ws 4960 free 12344 :: DILIH | Grand Theft Auto VI | 45.7 FPS | 21.9 ms | 3 draws | WARMED UP`.
+/// `   3.0s ok True 2458 x 1353 mem 7355 ws 4960 free 12344 :: DILIH | The Title | 45.7 FPS | 21.9 ms | 3 draws | WARMED UP`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Caption {
     pub t: f64,
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn captions() {
-        let c = parse_caption("  213.0s ok True 2458 x 1353 mem 7355 ws 4960 free 12344 :: DILIH | Grand Theft Auto VI | 19.5 FPS | 51.2 ms | 6758 draws | WARMED UP").unwrap();
+        let c = parse_caption("  213.0s ok True 2458 x 1353 mem 7355 ws 4960 free 12344 :: DILIH | The Title | 19.5 FPS | 51.2 ms | 6758 draws | WARMED UP").unwrap();
         assert_eq!(
             (c.t, c.fps, c.ms, c.draws, c.mem, c.free),
             (

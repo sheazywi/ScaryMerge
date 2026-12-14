@@ -2,7 +2,7 @@
 # folder. Started by configure.cmd.
 #
 #   configure.cmd                 asks for the folder
-#   configure.cmd -GameDir D:\GTA6
+#   configure.cmd -GameDir D:\Game
 param([string]$GameDir)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $PSScriptRoot

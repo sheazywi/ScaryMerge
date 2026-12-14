@@ -135,7 +135,7 @@ preset 6; its on-foot, general and menu keys):
 | H | horn | L3 (assumed) |
 | arrows, WheelUp/WheelDown | dpad_* | D-pad (wheel Up/Down) |
 
-"Assumed": the usual Rockstar pad layout, not yet seen in this game. There is
+"Assumed": the usual pad layout, not yet seen in this game. There is
 one layout: larp cannot tell on foot from driving (no vehicle hook here), so in
 a car W/S stay the left stick and Mouse1 / Mouse2 are gas / brake.
 

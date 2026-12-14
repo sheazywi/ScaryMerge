@@ -323,7 +323,7 @@ Asked for by the owner. From DILIH `next/1.2.4` (`92714ee5`), wired into larpcit
   title build: on this build the layer already waits for every pipeline.
 - Unavailable Ray Reconstruction falls back to DLSS, then FSR.
 
-**HDR tone mapping shaders** are 13 files in `M:\GTA6\ScaryMerge\larp-shaders\replace-hdr`
+**HDR tone mapping shaders** are 13 files in `<workspace>\larp-shaders\replace-hdr`
 (untracked, like the others): the 12 final composites (`postfx.rs` lists their hashes) and the PQ
 output `6c948c6e56430fb7`, from sov87/hdr-larp `src/hdr_shaders`. The only edit is that the view
 heap literals are the macros of `view_heap_layout.hlsli`. sov87's HUD shader is not used.
@@ -379,7 +379,7 @@ Also changed:
   `host/`. An upstream CI script the policy does not allow was removed with its step. The policy
   itself is unchanged. Both will conflict whenever larpcity edits those tests or that script;
   raising `MAX_FILE_SIZE` and allowing `.cjs` instead is the owner's call.
-- The VR work moved out of this repository, to `M:\GTA6\gtavr-xr` (`integrations\larp\`). It is
+- The VR work moved out of this repository, to `a separate VR repository` (`integrations\larp\`). It is
   still based on `cb1384bd`, the build before this re-merge.
 - Tests: 1244 passed, 0 failed on the final run. `larp-loader`'s `console_insn` tests
   (`a_zero_loop_becomes_plain_stores`, `a_wait_faults_once`) fail now and then.
@@ -501,10 +501,10 @@ now and then; it did so before these merges too.
 ## Shaders
 
 The 158 replacement shader files are **not tracked** in this repo (`/shaders/` is in
-`.gitignore`). They live at `M:\GTA6\ScaryMerge\larp-shaders\replace`. Build with:
+`.gitignore`). They live at `<workspace>\larp-shaders\replace`. Build with:
 
 ```powershell
-$env:LARP_SHADERS_DIR = 'M:\GTA6\ScaryMerge\larp-shaders'
+$env:LARP_SHADERS_DIR = '<workspace>\larp-shaders'
 cargo build --release -p larp
 ```
 

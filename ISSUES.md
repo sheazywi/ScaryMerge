@@ -63,7 +63,7 @@ To report a problem, send the newest log (`%LOCALAPPDATA%\larp-launcher\logs\`, 
 ### Missing features other larp builds have
 - Settings such as `first_person`, `hud_scale`, `hud_placement`, `language` from other builds are ignored
   (a warning in the log, nothing breaks).
-- The Rockstar intro video is skipped (`-skipToIIS`).
+- The publisher intro video is skipped (`-skipToIIS`).
 
 ### Older cards
 - GeForce GTX 10 cards have no mesh shaders, so most of the world does not draw. A fallback is planned.
