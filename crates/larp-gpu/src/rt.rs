@@ -5639,7 +5639,7 @@ pub(crate) fn report(frames: f64) {
     let all: Vec<u64> = LEAVES[1].iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let lp = |k: usize| format!("{:.1} ({})", leaves[k] as f64 / frames, all[k]);
     tracing::debug!(
-        "  host ray tracing (tier {}.{}), per frame: builds {:.2}, updates {:.2}, top-level builds \
+        "  host ray tracing (tier {}.{}), per frame: build flags changed to fast trace {:.2}, builds {:.2}, updates {:.2}, top-level builds \
          {:.2} (the table of the bottom levels made again {:.2} times), rehydrates {:.2}, copies {:.2}, rehydrates in the range of the structure they replace {:.2}, packed index buffers decoded {:.2} (taken from their full build by updates {:.2}), quantised \
          (format 16) geometries decoded {:.2} with {:.0} vertices; updates without a structure (full builds) {:.2}, \
          updates given no compacted size (not compacted again, not asked) {:.2}, \

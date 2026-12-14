@@ -15,6 +15,61 @@ Policy chosen by the owner: **larp-main wins wherever both builds implement the 
 DILIH-only extras are ported on top.** Only the owner's private repository (`origin`) is pushed
 to; both upstream push URLs are disabled.
 
+## Fifth re-merge (2026-12-14): larpcity 89090d5f
+
+`larp-upstream/main` at `89090d5f` merged into the F10 build (`19ae6ff1`). larpcity wins
+wherever both do the same thing. Tests: 3,374 pass with shader pack built from this commit;
+two larp-gpu tests that use `loom` were skipped (the crate was not downloaded). The default
+and diagnostics builds compile. Nothing in this build has been run in the game.
+
+**Taken from larpcity instead of ScaryMerge's own version** (the switch no longer exists):
+
+| Switch | Was | larpcity has |
+|---|---|---|
+| `LARP_FIRST_PERSON_FOV` | first-person FOV | its FOV rows (on foot, first person) |
+| `LARP_SEND_AS_PREPARED(_PARTS)`, `LARP_SUBMIT_SPLIT` | split submissions | prepared groups, always |
+| `LARP_HEAP_AHEAD*`, `LARP_HEAPFEED_SHARDS` | heap feed options | its heaps and feed |
+| `LARP_COPY_SLABS*`, `LARP_ONE_MAKER` | copy slabs (**were on by default**) | `ownedslab` |
+| `LARP_BUFFER_AHEAD*` | buffer copies ahead (off) | nothing |
+| `LARP_FILLED_LEVELS` | finer texture levels (off) | its texture events |
+| `LARP_BATCH_TRANSITIONS` | batched barriers | nothing |
+| `LARP_BARRIER_DEDUP` | duplicate global barriers once | merges them always |
+| `LARP_REFUSE_PIPELINES` | test switch and the conservative retry of a refused pipeline | its pipeline code |
+| `LARP_WARM_ROOT_SKIP` | warm start without root signatures (off) | no place for it now |
+| `LARP_HOST_MIN_WAVE` | test switch | nothing |
+| `LARP_RT_SANITIZE` | ray tracing guards (off) | the guards, always on |
+| `LARP_MINMAX_NONZERO`, `LARP_LEGACY_NEUTRAL`, `LARP_LEGACY_FINITE` | maths shortcuts (off) | its own proofs |
+| `LARP_ALIAS_RESIDENCY` | alias pool priority | `LARP_RESIDENCY_ALIAS_POOL`, on |
+| `LARP_METER_TEST_ALONE` | test only | nothing |
+
+Also larpcity's now: the weather fix (default **on** here, as ScaryMerge's was), alt-enter and
+window close handling, the pipeline blob folders (older builds' cached pipelines are **not**
+adopted: the first start compiles again), tiled water shader `1aa247ed3653b616` (its own
+replacement), BVH builder fences, the half-float wave sum where not every lane runs.
+
+**Changed for saved settings:** ScaryMerge's tone mapper peak moved from the key
+`hdr_peak_nits` to `hdr_tonemap_peak`; `hdr_peak_nits` is now larpcity's "display peak told to
+the game". A file with the old value `display` under `hdr_peak_nits` gets a warning.
+`scaling_mode` is larpcity's again (the same text values, such as `2/3`).
+
+**Fixed while merging** (the text merge had dropped or mixed these): the view table queued
+every entry twice; larpcity #3237 (second chance) and #6491 (release outside the lock) ported
+into the paged table; DLSS Ray Reconstruction could not be selected; native DLAA, XeSS frame
+generation (swap chain and present), Frame Warp's menu row and first-person signal, Exit Game,
+shader packs, game TAA bypass, card reserve, copy scatter, first draw, warm-over, write-combined
+page reuse, DirectStorage direct hits, record-side thread sorting, bulk core pools, picture
+switches (`LARP_NO_VIGNETTE` and others), `LARP_F16_NATIVE`, `LARP_BARRIER_UAV` and the open
+loops of the tiled shadow programs had lost their wiring.
+
+**Staged shader packs** (`run/shader-packs`, `LARP_SHADER_PACK`) were built from the previous
+pins and are older than this code. The default folder is not affected.
+
+**Asset policy:** larpcity's `.nix`, `.cjs`, `.envrc` and example env files are allowed.
+`crates/larp-hle/src/keymap_context_actions.tsv` and `keymap_ui_menu_contexts.tsv` are
+exceptions by path: they look game-derived, larpcity tracks them and its code includes them,
+and **the owner has not decided** whether to keep them. `host.rs` and `lower.rs` are over the
+size limit, as in larpcity's tree.
+
 ## ScaryMerge F10 build (2026-12-12)
 
 This is a selective source integration into the existing merged branch. The local

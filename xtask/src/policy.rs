@@ -40,15 +40,18 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE-APACHE",
     ".envrc",
     "config.example.env",
-    // larpcity's keyboard and mouse tables (input context and action hashes, with a few
-    // context names). Allowed because larpcity tracks them and its code includes them;
-    // they describe the game's input setup, so the owner may want them out.
-    "keymap_context_actions.tsv",
-    "keymap_ui_menu_contexts.tsv",
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "crates/larp-hle/src/keymap_context_actions.tsv",
+        "larpcity's keyboard and mouse tables (hashes of the game's input contexts and actions, a few context names): likely game-derived; kept because larpcity tracks them and its code includes them. The owner has not decided on them.",
+    ),
+    (
+        "crates/larp-hle/src/keymap_ui_menu_contexts.tsv",
+        "larpcity's keyboard and mouse tables (hashes of the game's input contexts and actions, a few context names): likely game-derived; kept because larpcity tracks them and its code includes them. The owner has not decided on them.",
+    ),
     (
         "crates/larp-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
