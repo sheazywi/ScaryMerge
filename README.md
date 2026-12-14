@@ -1,4 +1,4 @@
-# larp-confluence
+# ScaryMerge
 
 An unofficial merge of [LarpCity](https://github.com/larpcity/larp) with selected work from its
 forks, in one build. It is a compatibility layer that runs an Xbox Series title natively on
@@ -105,11 +105,11 @@ The replacement shader sources are not in the tree. The history holds LarpCity's
 simplest set to build with:
 
 ```powershell
-git clone https://github.com/sheazywi/larp-confluence.git
+git clone https://github.com/sheazywi/ScaryMerge.git
 ```
 
 ```powershell
-cd larp-confluence
+cd ScaryMerge
 ```
 
 ```powershell
