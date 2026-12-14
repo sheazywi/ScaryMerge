@@ -56,6 +56,7 @@ pub mod hookguard;
 pub mod recguard;
 /// `LARP_FEED_ON_STALL=report|1` (cnf-extras): the title's watchdog fed while a wait of ours is open.
 pub mod stallfeed;
+pub use larp_gpu::frame::draws_per_frame as frame_draws;
 pub use larp_gpu::vendor;
 pub mod firstperson;
 pub mod fov;

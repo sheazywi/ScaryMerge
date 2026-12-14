@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -138,6 +138,51 @@ pub(crate) extern "system" fn schedule(
     _flags: u32,
 ) -> HRESULT {
     S_OK
+}
+
+/// Whether draws are counted for [`draws_per_frame`]: set by the first ask.
+static COUNT_DRAWS: AtomicBool = AtomicBool::new(false);
+/// Draws counted, added in [`DRAW_STEP`]s so recording threads rarely share
+/// the line.
+static DRAWN: AtomicU64 = AtomicU64::new(0);
+const DRAW_STEP: u32 = 64;
+
+/// A draw was recorded (any thread).
+pub(crate) fn drawn() {
+    if !COUNT_DRAWS.load(Ordering::Relaxed) {
+        return;
+    }
+    thread_local!(static PENDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    PENDING.with(|p| {
+        let n = p.get() + 1;
+        if n == DRAW_STEP {
+            DRAWN.fetch_add(u64::from(DRAW_STEP), Ordering::Relaxed);
+            p.set(0);
+        } else {
+            p.set(n);
+        }
+    });
+}
+
+/// Draws a frame over about the last second (0 until a second was measured),
+/// for choices that depend on how heavy a scene is. The first ask starts the
+/// counting.
+pub fn draws_per_frame() -> u32 {
+    // When the last figure was taken, at which frame and draw count, and it.
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, u64, u64, u32)>> = std::sync::Mutex::new(None);
+    COUNT_DRAWS.store(true, Ordering::Relaxed);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (frame, draws) = (current(), DRAWN.load(Ordering::Relaxed));
+    let Some((at, frame0, draws0, per_frame)) = *last else {
+        *last = Some((std::time::Instant::now(), frame, draws, 0));
+        return 0;
+    };
+    if at.elapsed() < std::time::Duration::from_secs(1) || frame == frame0 {
+        return per_frame;
+    }
+    let per_frame = u32::try_from((draws - draws0) / (frame - frame0)).unwrap_or(u32::MAX);
+    *last = Some((std::time::Instant::now(), frame, draws, per_frame));
+    per_frame
 }
 
 /// Frames begun so far (frame waits that ended).

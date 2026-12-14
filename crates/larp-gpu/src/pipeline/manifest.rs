@@ -111,6 +111,15 @@ const RUNTIME_ONLY: &[&str] = &[
     // pipeline's description, so live A/B of either keeps the manifest.
     "LARP_DSP_REVERB",
     "LARP_SUBRENDER_WORKERS",
+    // The order those threads take the render phases in (`apps/larp`
+    // `subrender/lpt`) and the precompile's thread cap: no pipeline's
+    // description follows from them.
+    "LARP_SUBRENDER_LPT",
+    "LARP_SUBRENDER_LPT_MIN_DRAWS",
+    "LARP_LPT_DYNAMIC_POP",
+    "LARP_LIGHTING_BOOST",
+    "LARP_SUBRENDER_GANTT",
+    "LARP_PRECOMPILE_MEMORY_CAP",
     // The recording threads' priority (`larp-gpu` `list`): raising them
     // changes when lists are recorded, never what a pipeline's description
     // is, so an `=ab` A/B run keeps the manifest (and its A/B segments

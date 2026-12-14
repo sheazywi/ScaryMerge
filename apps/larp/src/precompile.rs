@@ -19,7 +19,21 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines);
     // As the game does: the replaced programs' blobs are of our code.
     crate::open_shader_replacements()?;
-    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // `--jobs` wins; else every processor, held to what the installed memory
+    // carries (`LARP_PRECOMPILE_MEMORY_CAP=0` takes the cap off): 16 or 32
+    // compiles at once ran a 16 GB PC out of memory (DILIH 1.4, vodka #209).
+    let jobs = jobs.unwrap_or_else(|| {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        if !larp_core::switch::on_by_default("LARP_PRECOMPILE_MEMORY_CAP") {
+            return logical;
+        }
+        let ram_gib = larp_hle::cpus::total_ram_gib();
+        let held = logical.min(larp_hle::cpus::memory_cap(ram_gib));
+        if held < logical {
+            tracing::info!(jobs = held, logical, ?ram_gib, "precompile: workers held to the installed memory's cap (LARP_PRECOMPILE_MEMORY_CAP)");
+        }
+        held
+    });
     let done = precompile::pipelines(used_only, if_needed, jobs, || {
         if paths.is_empty() {
             return;

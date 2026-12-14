@@ -2958,6 +2958,7 @@ fn count_draw() {
     // Only the debug report of attempted commands reads these counters.
     // Leave the native-frame and optional card timing measurements alone.
     if cfg!(feature = "diagnostics") { DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    crate::frame::drawn();
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
