@@ -467,7 +467,7 @@ pub(crate) fn skipped_untouched() {
 
 /// Allocators alive, and of them reset and free (`crate::host::objects_line`).
 pub(crate) fn alive() -> (u64, usize) {
-    let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>();
+    let free = FREE_COUNT.load(Relaxed);
     (COUNTS[ALIVE].load(Relaxed), free)
 }
 

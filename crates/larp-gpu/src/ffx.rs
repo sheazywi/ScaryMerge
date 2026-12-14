@@ -36,7 +36,6 @@ pub const PARAMETER: u32 = 6;
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
-pub const OVERRIDE_VERSION: u64 = 5;
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const CREATE_UPSCALE: u64 = 0x0001_0000;
@@ -74,14 +73,6 @@ const _: () = {
 pub const STATE_UNORDERED_ACCESS: u32 = 1 << 1;
 pub const STATE_COMPUTE_READ: u32 = 1 << 2;
 pub const STATE_PIXEL_COMPUTE_READ: u32 = (1 << 3) | (1 << 2);
-
-/// `ffxOverrideVersion`: the provider a context is made with, by its id
-/// (`QUERY_GET_VERSIONS`' answer), in place of the newest.
-#[repr(C)]
-pub struct OverrideVersion {
-    pub header: Header,
-    pub version_id: u64,
-}
 
 /// `FfxApiResourceDescription`.
 #[repr(C)]

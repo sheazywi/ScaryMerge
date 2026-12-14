@@ -103,6 +103,7 @@ const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
+const SYNC_CLEAR_UAV: u32 = 0x8000;
 const SYNC_BUILD_RTAS: u32 = 0x80_0000;
 const SYNC_COPY_RTAS: u32 = 0x100_0000;
 // D3D12_BARRIER_ACCESS bits.
@@ -1124,6 +1125,14 @@ pub(crate) enum Wait {
     CopyBetween,
     /// After a copy on the card that involves a texture: anything after.
     CopyAfter,
+    /// Before a copy whose source is a buffer (`crate::list` `copy_owned`,
+    /// `owned_footprint_source`): as [`Wait::CopyBefore`], or with
+    /// `LARP_SCOPED_COPY_BARRIER=1` the buffer stages only, so render target
+    /// and depth work is not drained.
+    BufferCopyBefore,
+    /// After a buffer copy (`copy_owned`, `crate::passrec`'s constant
+    /// copies): as [`Wait::CopyAfter`], or scoped as above.
+    BufferCopyAfter,
     /// Before a copy of a ray-tracing structure (`crate::rt` `copied`, a
     /// compaction or a clone).
     StructureCopyBefore,

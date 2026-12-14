@@ -128,28 +128,6 @@ pub(crate) fn times() -> bool {
     *ON.get_or_init(|| larp_core::switch::on("LARP_CARD_TIMES"))
 }
 
-const PIX_EVENT_ANSI_VERSION: u32 = 1;
-
-fn pix_begin(list: &ID3D12GraphicsCommandList, name: &str) {
-    let mut buf = [0u8; 128];
-    let n = name.len().min(buf.len() - 1);
-    buf[..n].copy_from_slice(&name.as_bytes()[..n]);
-    buf[n] = 0;
-    // SAFETY: `list` is an open command list and `buf` holds a NUL-terminated ANSI string.
-    unsafe { list.BeginEvent(PIX_EVENT_ANSI_VERSION, Some(buf.as_ptr().cast()), (n + 1) as u32) };
-}
-
-fn pix_end(list: &ID3D12GraphicsCommandList) {
-    // SAFETY: closes the matching `pix_begin` event on an open command list.
-    unsafe { list.EndEvent() };
-}
-
-
-fn pix_markers() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_PIX_MARKERS"))
-}
-
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 pub fn on() -> bool {
@@ -218,7 +196,6 @@ struct Mark {
 
 #[derive(Default)]
 struct Marks {
-    pix_open: bool,
     stamps: Option<Stamps>,
     /// Mark `i` is at timestamp `i`.
     marks: Vec<Mark>,
@@ -257,7 +234,6 @@ impl OnList {
         self.key.store(0, Ordering::Relaxed);
         let mut m = self.marks();
         m.marks.clear();
-        m.pix_open = false;
         (m.on, m.closed, m.probed) = (false, 0, false);
     }
 }
@@ -388,13 +364,6 @@ fn marked(
 ) {
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
-    if pix_markers() {
-        if m.pix_open {
-            pix_end(list);
-        }
-        pix_begin(list, &name);
-        m.pix_open = true;
-    }
     if m.marks.is_empty() {
         m.on = times() || larp_tracy::connected();
         if m.on && m.stamps.is_none() {
@@ -429,10 +398,6 @@ pub(crate) fn close(list: &HostList) {
 /// [`close`] of `list`, whose marks are `zones`.
 fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     let mut m = zones.marks();
-    if m.pix_open {
-        pix_end(list);
-        m.pix_open = false;
-    }
     let count = m.marks.len() as u32;
     if !m.on || count == 0 {
         return;
@@ -443,7 +408,7 @@ fn close_on(list: &ID3D12GraphicsCommandList, zones: &OnList) {
     // One close in so many measures what the read-back takes: the same
     // read-back first, into the buffer's second half, and a timestamp
     // behind it. The read-back that counts then takes that timestamp too.
-    let probed = times() && PROBES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PROBE_EVERY);
+    let probed = times() && PROBES.fetch_add(1, Ordering::Relaxed) % PROBE_EVERY == 0;
     // SAFETY: an open list, its own heap and read-back buffer.
     unsafe {
         list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
@@ -762,34 +727,6 @@ impl Sending {
     }
 }
 
-/// The card's clock at the processor's `then` (0: none), from a reading
-/// of both clocks together (`card` at `ours`, in `hz` and `ours_hz`).
-fn card_at(then: u64, card: u64, ours: u64, hz: u64, ours_hz: u64) -> u64 {
-    if then == 0 || ours_hz == 0 || then > ours {
-        return 0;
-    }
-    let back = u128::from(ours - then) * u128::from(hz) / u128::from(ours_hz);
-    card.saturating_sub(u64::try_from(back).unwrap_or(u64::MAX))
-}
-
-thread_local! {
-    /// The processor's clock when this thread's last title call that sends
-    /// began ([`title_called`]; 0: none).
-    static CALLED: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The title's `ExecuteCommandLists` or present begins on this thread: what
-/// it sends is told apart by whether the card stood idle before the call
-/// or while the layer prepared it ([`Gaps`]).
-pub(crate) fn title_called() {
-    if times() {
-        let mut now = 0;
-        // SAFETY: a valid out pointer.
-        unsafe { windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut now) };
-        CALLED.set(now as u64);
-    }
-}
-
 thread_local! {
     /// How the submission this thread prepares was sent, from its first
     /// lists' send on.
@@ -1081,11 +1018,6 @@ struct Gaps {
     /// Before a submission's first list, until the submission was sent:
     /// the queue had nothing to run.
     unsent: Sum,
-    /// Of `unsent`, where the title's call it was sent from is known: the
-    /// part before the call (the title had not asked yet) and the part
-    /// from the call to the send (the layer preparing it).
-    unsent_title: Sum,
-    unsent_layer: Sum,
     /// Before a submission's first list, from when it was sent; and by the
     /// waits put on the queue ahead of the submission (`WAIT_` bits).
     sent: Sum,
@@ -1171,11 +1103,6 @@ fn between(queue: usize, late: u64) -> Gaps {
             } else {
                 let cut = s.sent.clock.clamp(spans.reach, s.start);
                 gaps.unsent.add(cut - spans.reach);
-                if s.sent.called != 0 {
-                    let call = s.sent.called.clamp(spans.reach, cut);
-                    gaps.unsent_title.add(call - spans.reach);
-                    gaps.unsent_layer.add(cut - call);
-                }
                 gaps.sent.add(s.start - cut);
                 let behind = usize::from(s.sent.behind & 7);
                 gaps.sent_behind[behind].add(s.start - cut);
@@ -1269,8 +1196,6 @@ pub(crate) fn report() {
         gap(gaps.all, format!("{BETWEEN}{tag}"));
         gap(gaps.inside, format!("{BETWEEN}: lists of one submission{tag}"));
         gap(gaps.unsent, format!("{BETWEEN}: a submission not yet sent{tag}"));
-        gap(gaps.unsent_title, format!("{BETWEEN}: a submission not yet sent, before the title's call{tag}"));
-        gap(gaps.unsent_layer, format!("{BETWEEN}: a submission not yet sent, the title's call made (the layer preparing it){tag}"));
         gap(gaps.sent, format!("{BETWEEN}: a submission sent and not begun{tag}"));
         for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
             if s.stretches > 0 {

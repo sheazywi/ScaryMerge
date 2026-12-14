@@ -118,54 +118,6 @@ pub(crate) fn block() -> u64 {
     CHOSEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The heaps' size on a card whose budget is 8 GiB or less, with
-/// `LARP_TEX_BLOCK_MB=auto`.
-const BLOCK_LOW_VRAM: u64 = 32 << 20;
-
-/// `LARP_TEX_BLOCK_MB` (larpcity/larp #2073, after #1017 by Doffi4; unset: [`BLOCK`]): the
-/// size of the pools' heaps in MB (8 to 256), or `auto`: [`BLOCK_LOW_VRAM`] where the card's
-/// budget (`budget`, DXGI's for its own memory) is 8 GiB or less, else [`BLOCK`]. Smaller
-/// heaps empty, and go back to the card, sooner on a card that streams near its limit.
-fn block_for(asked: Option<&str>, budget: Option<u64>) -> u64 {
-    match asked.map(str::trim) {
-        Some(a) if a.eq_ignore_ascii_case("auto") => {
-            if budget.is_some_and(|b| b != 0 && b <= 8 << 30) { BLOCK_LOW_VRAM } else { BLOCK }
-        }
-        Some(a) => match a.parse::<u64>() {
-            Ok(mb) if (8..=256).contains(&mb) => mb << 20,
-            _ => BLOCK,
-        },
-        None => BLOCK,
-    }
-}
-
-// VODKA 88d765f7. Large blocks amortize driver allocations during streaming.
-fn streaming_block(figures: Option<crate::cardmem::Figures>) -> u64 {
-    match figures {
-        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => 128 << 20,
-        Some(_) => BLOCK_LOW_VRAM,
-        None => BLOCK,
-    }
-}
-
-static ACTIVE_BLOCK: OnceLock<u64> = OnceLock::new();
-
-/// The size of a heap of the pools' for this run ([`block_for`]).
-pub(crate) fn block(host: &crate::host::Host) -> u64 {
-    *ACTIVE_BLOCK.get_or_init(|| {
-        let value = std::env::var("LARP_TEX_BLOCK_MB").ok();
-        if value.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("streaming")) {
-            return streaming_block(crate::cardmem::allocation_figures(host));
-        }
-        block_for(value.as_deref(), host.video_memory().map(|[b, ..]| b))
-    })
-}
-
-/// [`block`] once it was chosen, else [`BLOCK`] (for the memory line).
-pub(crate) fn block_now() -> u64 {
-    ACTIVE_BLOCK.get().copied().unwrap_or(BLOCK)
-}
-
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator(*mut c_void);
 // SAFETY: D3D12 Memory Allocator's allocator is made for use from any

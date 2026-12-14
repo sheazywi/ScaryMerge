@@ -458,13 +458,6 @@ fn translate_cold(
     Ok((shader, meta, code_key, facts, rules))
 }
 
-/// The conservative translation (`larp_shader::emit::translate_conservative`), for the retry
-/// after the host refused a compute program's pipeline: an entry of its own.
-pub(crate) fn host_shader_conservative(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| larp_shader::emit::translate_conservative(c).map_err(|e| e.to_string());
-    translation(container, "shader-conservative.dxil", translate)
-}
-
 fn translation(
     container: &[u8],
     full_hash: Option<&[u8; 32]>,
@@ -504,9 +497,8 @@ struct KeyConverter {
 
 impl Converter for KeyConverter {
     fn id(&self) -> &'static str {
-        self.0
+        self.id
     }
-
     fn version(&self) -> u32 {
         // Version 1 did not distinguish translations made for 32-lane hosts.
         // Version 2 was VSH1 (HostShader only; required XBCH inflate + ISA decode on hits).

@@ -387,42 +387,9 @@ impl Drop for Flight<'_> {
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn tempfile_in(dir: &Path) -> PathBuf {
-    let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    use std::sync::atomic::Ordering;
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     dir.join(format!(".tmp-{}-{n}", std::process::id()))
-}
-
-/// A new temporary file in `dir`: a stale `.tmp-*` left by an earlier
-/// process of the same id (one that crashed mid-write) is stepped over to
-/// the next name, not taken as this conversion's failure (larpcity/larp #2161).
-fn create_tmp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
-    loop {
-        let tmp = tempfile_in(dir);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(file) => return Ok((tmp, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tmp_tests {
-    use super::*;
-
-    #[test]
-    fn a_stale_tmp_file_is_stepped_over() {
-        let dir = std::env::temp_dir().join(format!("larp-cache-tmp-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let base = TMP_COUNTER.load(std::sync::atomic::Ordering::Relaxed);
-        // The next names this process would take, held by "a crashed run".
-        for i in base..base + 64 {
-            std::fs::write(dir.join(format!(".tmp-{}-{i}", std::process::id())), b"junk").unwrap();
-        }
-        let (tmp, file) = create_tmp(&dir).expect("a stale .tmp file must not fail the write");
-        drop(file);
-        assert!(std::fs::read(&tmp).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(test)]

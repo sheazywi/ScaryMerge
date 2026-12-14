@@ -173,6 +173,10 @@ pub(crate) fn place(panel: (u32, u32), output: (u32, u32), margin: u32) -> (u32,
     place_at(position(), panel, output, margin)
 }
 
+/// How far below the margin the top left corner's box starts, in percent of the
+/// output's height: the title draws health, stamina and focus up there.
+const TOP_LEFT_DROP: u32 = 8;
+
 fn place_at(position: u8, (w, h): (u32, u32), (width, height): (u32, u32), margin: u32) -> (u32, u32) {
     let (room_x, room_y) = (width.saturating_sub(w), height.saturating_sub(h));
     if position == BELOW_STATUS_BARS {

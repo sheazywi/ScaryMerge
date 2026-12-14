@@ -130,7 +130,6 @@ pub mod hdr;
 pub mod hwinfo;
 pub(crate) mod hudless;
 mod host;
-pub(crate) mod hudless;
 mod mvfg;
 mod hostcaps;
 pub mod nvapi;
@@ -175,8 +174,12 @@ mod nullviews;
 mod skinstat;
 pub mod signature;
 pub mod texevents;
-/// The title's culling chain waits for its pipelines (`LARP_CULL_FIRST`, DILIH's port).
-mod cullfirst;
+pub mod cpus;
+mod drivercache;
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
+mod heapcount;
+mod memline;
+mod memwatch;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 #[cfg(feature = "diagnostics")]

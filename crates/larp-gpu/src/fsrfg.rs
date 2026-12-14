@@ -114,7 +114,6 @@ const HEADERS_VERSION: u32 = (4 << 22) | 2;
 
 /// `FfxApiBackbufferTransferFunction`.
 const TRANSFER_SRGB: u32 = 0;
-const TRANSFER_PQ: u32 = 1;
 const TRANSFER_SCRGB: u32 = 2;
 
 /// `ffxCreateContextDescFrameGeneration`.
@@ -235,25 +234,11 @@ pub(crate) fn flags(depth_inverted: bool, vectors_jittered: bool, vectors_at_out
     flags
 }
 
-/// The swap chain's colour space is scRGB (`R16G16B16A16_FLOAT`) or HDR10 PQ
-/// (`R10G10B10A2_UNORM` when HDR output is active).
-fn hdr_with(picture: DXGI_FORMAT, hdr_active: bool) -> bool {
-    picture == DXGI_FORMAT_R16G16B16A16_FLOAT
-        || (picture == DXGI_FORMAT_R10G10B10A2_UNORM && hdr_active)
-}
-
+/// The swap chain's colour space is left at DXGI's default, which for a
+/// half-float picture is linear scRGB: the one picture format of ours that
+/// is high dynamic range.
 fn hdr(picture: DXGI_FORMAT) -> bool {
-    hdr_with(picture, crate::hdr::hdr_active())
-}
-
-fn transfer_and_luminance(picture: DXGI_FORMAT, hdr_active: bool) -> (u32, [f32; 2]) {
-    if picture == DXGI_FORMAT_R10G10B10A2_UNORM && hdr_active {
-        (TRANSFER_PQ, [0.0, 10000.0])
-    } else if picture == DXGI_FORMAT_R16G16B16A16_FLOAT {
-        (TRANSFER_SCRGB, [0.0, 80.0])
-    } else {
-        (TRANSFER_SRGB, [0.0, 0.0])
-    }
+    picture == DXGI_FORMAT_R16G16B16A16_FLOAT
 }
 
 /// A frame generation context of the runtime's.
@@ -455,9 +440,10 @@ impl Context {
             outputs,
             count: 1,
             reset: f.reset,
-            // scRGB's 1.0 is 80 nits; HDR10 PQ uses 0..10000 nits.
-            transfer,
-            luminance,
+            // scRGB's 1.0 is 80 nits: a range of 0 to 80 leaves its values
+            // as they are in the runtime's linear colour.
+            transfer: if hdr { TRANSFER_SCRGB } else { TRANSFER_SRGB },
+            luminance: if hdr { [0.0, 80.0] } else { [0.0, 0.0] },
             rect,
             frame,
         };

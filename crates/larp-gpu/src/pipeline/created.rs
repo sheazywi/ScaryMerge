@@ -688,13 +688,6 @@ fn container_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
     read_or_empty(&dir.join(SHADERS_FILE))
 }
 
-/// How many creations the list in `dir` holds (`super::precompile`'s stamp).
-pub(crate) fn listed_count(dir: &Path) -> io::Result<usize> {
-    let mut count = 0;
-    visit_listed(&list_bytes_in(dir)?, |_| count += 1);
-    Ok(count)
-}
-
 /// The list of saved creations: empty without a file; an error other than a
 /// missing file is returned.
 #[cfg(test)]

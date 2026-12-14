@@ -1425,9 +1425,9 @@ fn resolve_legacy_barrier<T, H>(
 
 /// The barrier on host resources, or `None` if it names a resource the host
 /// GPU does not have (buffers so far), or is a transition of a texture:
-/// pushed to `transitions`, recorded by the caller as the texture barriers
-/// they stand for (`crate::barriers::title_transitions`).
-fn host_barrier(b: &Barrier, transitions: &mut Vec<crate::barriers::Transition>) -> Option<Barrier> {
+/// recorded here as the texture barrier it stands for
+/// (`crate::barriers::title_transition`).
+fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
     use windows::core::Interface;
     if b.kind == 0 {
         // A split barrier's first half: its second half transitions.
@@ -1500,16 +1500,10 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         list.leave_mesh();
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
-        thread_local! {
-            static TRANSITIONS: std::cell::RefCell<Vec<crate::barriers::Transition>> =
-                const { std::cell::RefCell::new(Vec::new()) };
-        }
-        let mut host: Vec<Barrier> = TRANSITIONS.with_borrow_mut(|transitions| {
-            transitions.clear();
-            let host = barriers.iter().filter_map(|b| host_barrier(b, transitions)).collect();
-            crate::barriers::title_transitions(list, transitions);
-            host
-        });
+        let mut host: Vec<Barrier> = barriers
+            .iter()
+            .filter_map(|b| host_barrier(list, b))
+            .collect();
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
         if barriers.iter().any(|b| {
@@ -1631,7 +1625,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     } else {
         list.note_op(|| format!("title copy {src:#x} -> {dst:#x} ({len:#x} bytes) on the card, from a buffer object's copy"));
     }
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
+    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
     // SAFETY: an open list; the ranges lie in the live buffers (checked
     // above), which the list keeps.
     unsafe {
@@ -1655,7 +1649,7 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             list.list.CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
         }
     }
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
+    crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
     true
 }
 
@@ -1975,7 +1969,7 @@ fn owned_footprint_source(
     #[cfg(feature = "diagnostics")]
     crate::regions::on_card(0, data as usize, bytes as usize);
     let at = shadow.offset(data);
-    crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
+    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
     if at.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)) {
         return Some((shadow.buffer.clone(), at));
     }
@@ -2390,10 +2384,6 @@ extern "system" fn clear_dsv(
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    let clear_flags = flags as i32 & 3;
-    if clear_flags == 0 {
-        return;
-    }
     let dsv = host.dsv(texture, record.depth_desc().as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     unsafe {
@@ -2707,17 +2697,6 @@ mod state {
     }
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
         with_state(this, |list, s| s.set_depth_bounds(list, min, max));
-    }
-    /// `RSSetShadingRate(base rate, combiners)`: the combiners are null (both
-    /// pass-through) or two `D3D12_SHADING_RATE_COMBINER`s.
-    pub(super) extern "system" fn shading_rate(this: This, base_rate: u32, combiners: *const [u32; 2]) {
-        // SAFETY: null, or two dwords of the title's.
-        let combiners = unsafe { combiners.as_ref().copied() };
-        with_state(this, |list, s| s.set_shading_rate(list, base_rate, combiners));
-    }
-    /// `RSSetShadingRateImage(image)`: an `R8_UINT` texture of 8x8 tiles, or null.
-    pub(super) extern "system" fn shading_rate_image(this: This, image: This) {
-        with_state(this, |list, s| s.set_shading_rate_image(list, image));
     }
     pub(super) extern "system" fn quad_mask(this: This, mask: u64) {
         with_state(this, |_, s| s.set_quad_mask(mask));
@@ -3464,7 +3443,7 @@ extern "system" fn insert_timing_marker(_this: This, opcode: u8) {
 /// layout): IUnknown 3, object 4, device child 1, list 1, graphics list 96
 /// (59 as on PC, then console ones), then versions 1-6 (6 + 1 + 1 + 11 + 3
 /// + 13): 140 slots.
-const METHODS: [(usize, *const ()); 56] = [
+const METHODS: [(usize, *const ()); 55] = [
     (0, list_query as *const ()),
     (2, list_release as *const ()),
     (7, object::parent_device as *const ()),      // 0x38
@@ -3518,8 +3497,7 @@ const METHODS: [(usize, *const ()); 56] = [
     (73, ignored_state as *const ()),             // 0x248 pixel shader depth order
     (83, copy_texture_region_x as *const ()),     // 0x298
     (84, copy_resource_x as *const ()),           // 0x2a0
-    (124, state::shading_rate as *const ()),      // 0x3e0 shading rate
-    (125, state::shading_rate_image as *const ()), // 0x3e8 shading rate image
+    (124, ignored_state as *const ()),            // 0x3e0 shading rate
     (127, state::dispatch_mesh as *const ()),     // 0x3f8 mesh dispatch
 ];
 /// The rest of [`METHODS`], kept apart only to stay readable.

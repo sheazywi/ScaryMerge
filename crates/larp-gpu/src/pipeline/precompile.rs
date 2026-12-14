@@ -184,7 +184,7 @@ fn bar(what: &str, total: usize, done: impl Fn() -> usize, finished: &AtomicBool
         eprint!("\r{}", line(what, n, total, rate, left, &extra()));
         let _ = std::io::stderr().flush();
         if end {
-            eprintln!();
+            eprintln!("");
             return;
         }
         std::thread::sleep(Duration::from_millis(500));
