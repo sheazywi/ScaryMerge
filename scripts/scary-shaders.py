@@ -10,7 +10,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {
-    "larp": "a0e6829d7df95783817d40aafd3ab990bb59ebae",
+    "larp": "89090d5fbaa1ee94d557f0aa6e018e340ced76d2",
     "vodka": "b41937665944205050d39aca516887a53b2796c9",
     "darner": "c956dc345a9323b2cdf6d6a23737451b48a2eb9c",
     "ocean": "def498481da865f02798b0f9613e3272deb5dbab",

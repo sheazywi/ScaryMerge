@@ -1961,7 +1961,7 @@ pub(super) mod gpu {
             s_mov_b32(16, 130), S_BARRIER, s_or_exec64(20), vop1(1, 5, 16), S_ENDPGM];
         let native = NativeProgram { stage: HwStage::Cs, wave64: true, vgprs: 8, layout: vec![], used: vec![],
             io: StageIo::Cs(ComputeIo { threads: [128, 1, 1], rsrc2: 1 << 15 }),
-            code: words.into_iter().flat_map(u32::to_le_bytes).collect() };
+            code: words.into_iter().flat_map(u32::to_le_bytes).collect(), postfx: Vec::new() };
         let p = ir::build(&native.code, true, 8).unwrap();
         assert!(ir::reconverge_entry_barrier(&p).is_none());
         let st = structure::structure(&p).unwrap();
@@ -2703,6 +2703,7 @@ pub(super) mod gpu {
         words.extend(exp(20, 0x1));
         words.push(S_ENDPGM);
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ms,
             wave64,
             vgprs: 8,
@@ -3090,6 +3091,7 @@ pub(super) mod gpu {
         words.extend_from_slice(body);
         words.extend_from_slice(&[0xF800_180F, 0x0000_0000, S_ENDPGM]);
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ps,
             wave64: false,
             vgprs: 8,
@@ -3496,6 +3498,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
@@ -4094,6 +4097,7 @@ pub(super) mod gpu {
             words.extend_from_slice(&buffer_store_dword(0, 8, 0));
             words.push(S_ENDPGM);
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Cs,
                 wave64: false,
                 vgprs: 8,
@@ -4882,6 +4886,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 4,
@@ -5100,6 +5105,7 @@ pub(super) mod gpu {
             S_ENDPGM,
         ];
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ps,
             wave64: false,
             vgprs: 4,
@@ -5199,6 +5205,7 @@ pub(super) mod gpu {
                 S_ENDPGM,
             ];
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Ms,
                 wave64: false,
                 vgprs: 4,
@@ -5448,6 +5455,7 @@ pub(super) mod gpu {
             patch(&mut w, br_skip_vert, bb_end);
 
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Ms,
                 wave64: true,
                 vgprs: 8,
@@ -5639,6 +5647,7 @@ pub(super) mod gpu {
             S_ENDPGM,
         ];
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 4,
@@ -5723,6 +5732,7 @@ pub(super) mod gpu {
             words.extend_from_slice(&buffer_store_dword(0, 12, 0));
             words.push(S_ENDPGM);
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Cs,
                 wave64: false,
                 vgprs: 2,
@@ -6011,6 +6021,7 @@ pub(super) mod gpu {
         pure_words.extend_from_slice(&buffer_store_dword(0, 8, 0));
         pure_words.push(S_ENDPGM);
         let pure_native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 4,
@@ -6104,6 +6115,7 @@ pub(super) mod gpu {
         mixed_words.extend_from_slice(&buffer_store_dword(0, 12, 0));
         mixed_words.push(S_ENDPGM);
         let mixed_native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 4,
@@ -6588,6 +6600,7 @@ pub(super) mod gpu {
                 S_ENDPGM,
             ]);
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Ms,
                 wave64: false,
                 vgprs: 4,
@@ -6853,6 +6866,7 @@ pub(super) mod gpu {
         partial_words.extend_from_slice(&buffer_store_dword(0, 8, 0));
         partial_words.push(S_ENDPGM);
         let partial_native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: true,
             vgprs: 8,
@@ -7385,6 +7399,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
@@ -7608,6 +7623,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64,
             vgprs: 16,
@@ -7956,6 +7972,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
@@ -8095,6 +8112,7 @@ pub(super) mod gpu {
         words.push(S_ENDPGM);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64,
             vgprs: 16,

@@ -131,6 +131,7 @@ fn translated_on(body: &[u32], host_wave32: bool) -> Result<HostShader, ShaderEr
     words.extend_from_slice(&buffer_store_dword(1, 8));
     words.push(S_ENDPGM);
     let native = NativeProgram {
+        postfx: Vec::new(),
         stage: HwStage::Cs,
         wave64: true,
         vgprs: 16,

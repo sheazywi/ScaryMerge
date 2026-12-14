@@ -640,6 +640,7 @@ mod tests {
                 S_ENDPGM,
             ];
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Ps,
                 wave64: false,
                 vgprs: 8,

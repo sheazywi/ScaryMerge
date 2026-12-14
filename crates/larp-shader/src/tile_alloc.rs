@@ -475,7 +475,7 @@ mod tests {
                         f,
                         Fields::Valu(v)
                             if v.dst == Some(Operand::Vector { reg: dst_v, dwords: 1 })
-                                && v.src == [Operand::Const(128)]
+                                && v.src == [Operand::Const(128)].into()
                     )
             })
         };
@@ -489,7 +489,7 @@ mod tests {
                         f,
                         Fields::Valu(v)
                             if v.dst == Some(Operand::Vector { reg: dst_v, dwords: 1 })
-                                && v.src == [Operand::Vector { reg: src_v, dwords: 1 }]
+                                && v.src == [Operand::Vector { reg: src_v, dwords: 1 }].into()
                     )
             })
         };

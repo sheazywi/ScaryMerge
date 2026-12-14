@@ -38,6 +38,7 @@ fn decal_resolve_layout() -> NativeProgram {
         slot,
     };
     NativeProgram {
+        postfx: Vec::new(),
         stage: HwStage::Cs,
         wave64: true,
         vgprs: 0,

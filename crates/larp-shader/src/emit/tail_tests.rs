@@ -11,6 +11,7 @@ fn native_of(body: &[u32], wave64: bool, threads: u32) -> NativeProgram {
     words.extend_from_slice(body);
     words.push(S_ENDPGM);
     NativeProgram {
+        postfx: Vec::new(),
         stage: HwStage::Cs,
         wave64,
         vgprs: 16,

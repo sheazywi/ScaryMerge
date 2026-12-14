@@ -104,6 +104,7 @@ fn build_compute(body: &[u32], threads: [u32; 3], wave64: bool) -> NativeProgram
     words.extend_from_slice(&buffer_store_dword(0, 8, 0));
     words.push(S_ENDPGM);
     NativeProgram {
+        postfx: Vec::new(),
         stage: HwStage::Cs,
         wave64,
         vgprs: 16,
@@ -157,6 +158,7 @@ fn build_pixel(wave64: bool) -> (NativeProgram, Vec<u8>) {
     words.extend_from_slice(&[0xF800_180F, 0x0404_0404, S_ENDPGM]);
 
     let native = NativeProgram {
+        postfx: Vec::new(),
         stage: HwStage::Ps,
         wave64,
         vgprs: 8,

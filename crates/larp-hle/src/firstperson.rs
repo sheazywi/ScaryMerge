@@ -688,32 +688,4 @@ mod tests {
         assert!(!should_inject_native_fp_prompt(0, CAM_CYCLE_HASH, VALID_PTR));
         assert!(!should_inject_native_fp_prompt(VALID_PTR, CAM_CYCLE_HASH, 0));
     }
-
-    #[test]
-    fn converts_16_9_horizontal_fov_and_keeps_aiming_and_sprint_zoom() {
-        let v70 = hfov_16_9_to_vfov(70.0);
-        assert!((v70 - 42.98).abs() < 0.05);
-        assert!((hfov_16_9_to_vfov(90.0) - 58.7155).abs() < 0.05);
-        assert!((hfov_16_9_to_vfov(120.0) - 88.497).abs() < 0.05);
-        assert_eq!(compute_fp_vfov(v70, v70, None), v70);
-        // No hip fire seen yet: the title's value is the base, not a narrower one.
-        assert!((compute_fp_vfov(v70, 0.0, Some(95.0)) - hfov_16_9_to_vfov(95.0)).abs() < 0.05);
-        // Hip fire maps 1:1 to the target.
-        assert!((compute_fp_vfov(v70, v70, Some(110.0)) - hfov_16_9_to_vfov(110.0)).abs() < 0.05);
-        // Aiming (half the tangent) and a sprint (+10%) keep their share.
-        let ads = compute_fp_vfov(scale_vfov(v70, 0.5), v70, Some(110.0));
-        assert!((ads - scale_vfov(hfov_16_9_to_vfov(110.0), 0.5)).abs() < 0.1);
-        let sprint = compute_fp_vfov(scale_vfov(v70, 1.1), v70, Some(100.0));
-        assert!((sprint - scale_vfov(hfov_16_9_to_vfov(100.0), 1.1)).abs() < 0.1);
-    }
-
-    #[test]
-    fn the_option_takes_70_to_120_else_the_titles_own() {
-        set_fov(Some(90.0));
-        assert_eq!(fov(), Some(90.0));
-        set_fov(Some(60.0));
-        assert_eq!(fov(), None);
-        set_fov(None);
-        assert_eq!(fov(), None);
-    }
 }

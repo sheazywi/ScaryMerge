@@ -1160,12 +1160,4 @@ mod tests {
         assert_eq!(super::fread_total(usize::MAX, 2), None);
         assert_eq!(super::fread_total(usize::MAX / 2 + 1, 2), None);
     }
-
-    #[test]
-    fn an_overflowing_fread_request_has_no_total() {
-        assert_eq!(super::fread_total(4, 1024), Some(4096));
-        assert_eq!(super::fread_total(0, usize::MAX), Some(0));
-        assert_eq!(super::fread_total(usize::MAX, 2), None);
-        assert_eq!(super::fread_total(usize::MAX / 2 + 1, 2), None);
-    }
 }

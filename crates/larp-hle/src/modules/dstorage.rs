@@ -2642,6 +2642,10 @@ mod queue_tests {
         lanes.finish(&resumed, Ok(()));
     }
 
+    /// Held by the tests that use the process's scheduler and its workers:
+    /// one that starts a read itself would take another's.
+    static GLOBAL_SCHEDULER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// One at a time for the tests that hand out a mip buffer. They ask
     /// `larp_gpu::mips` what lies at their buffer's address after it is
     /// freed, and that table is the process's: run together, one test's new
@@ -3562,6 +3566,7 @@ mod failure_tests {
             clock: [0; PRIORITY_CLASSES],
             now: 0,
             lane_now: [0; PRIORITY_CLASSES],
+            oldest: true,
         };
         lanes.lanes.insert(1, Lane::new(0, 8));
         add_ref_instance(array);

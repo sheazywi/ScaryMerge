@@ -2536,6 +2536,7 @@ mod tests {
 
         let make_cs = |words: &[u32]| {
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Cs,
                 wave64: false,
                 vgprs: 8,
@@ -2928,6 +2929,7 @@ mod widen_tests {
         words.extend([0x38 << 26 | 0x1C << 18, 0x80 << 24 | (8 >> 2) << 16]);
         words.push(S_ENDPGM);
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64,
             vgprs: 8,

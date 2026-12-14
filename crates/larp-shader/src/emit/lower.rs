@@ -106,10 +106,6 @@ pub(crate) struct Lowered {
     pub samplers: Vec<[u32; 4]>,
     /// The wave size the shader requires of the host, if any.
     pub wave_size: Option<u32>,
-    /// For tests: each user-data `cbufferLoadLegacy` of the lowered IR, before clean-up, as
-    /// (constant row, the value added to it if any; see `bitcode::Module::cbuffer_rows`).
-    #[cfg(test)]
-    pub(super) user_rows: Vec<(i64, Option<V>)>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -21997,6 +21993,7 @@ mod phi_retry_tests {
             0xBF81_0000, // join: s_endpgm
         ];
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs, wave64: false, vgprs: 4, layout: vec![], used: vec![],
             io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [32, 1, 1] }),
             code: words.into_iter().flat_map(u32::to_le_bytes).collect(),
@@ -22620,6 +22617,7 @@ pub(in crate::emit) mod int_image_load_tests {
             };
 
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage,
                 wave64: false,
                 vgprs: 8,
@@ -23670,6 +23668,7 @@ mod walked_tests {
         };
 
         let make_native = |words: &[u32]| NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
@@ -23944,6 +23943,7 @@ mod walked_tests {
             words.push(S_ENDPGM);
 
             let native = NativeProgram {
+                postfx: Vec::new(),
                 stage: HwStage::Cs,
                 wave64: false,
                 vgprs: 8,
@@ -24055,6 +24055,7 @@ mod walked_tests {
         ]);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 8,
@@ -24157,6 +24158,7 @@ mod walked_tests {
         let words = [s_lshr_b32(16, 3, 128 + 24), s_mov_b32(17, 8), S_ENDPGM];
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ms,
             wave64: false,
             vgprs: 8,
@@ -24270,6 +24272,7 @@ mod walked_tests {
         ]);
 
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Ps,
             wave64: false,
             vgprs: 256,
@@ -24466,6 +24469,7 @@ mod scalar_scc_tests {
         words.extend([0xDC00_8000 | 0x1C << 18, 125 << 16 | 2 << 8]);
         words.push(0xBF81_0000);
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 3,
@@ -24655,6 +24659,7 @@ mod cube_least_level_tests {
             0xBF81_0000, // s_endpgm
         ];
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64,
             vgprs: 16,
@@ -24806,6 +24811,7 @@ mod lds_fence_tests {
         ];
         let code: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let native = NativeProgram {
+            postfx: Vec::new(),
             stage: HwStage::Cs,
             wave64: false,
             vgprs: 16,
