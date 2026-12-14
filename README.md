@@ -66,18 +66,38 @@ program that this merge does not have; the pack no longer includes them.
 be selected, and Exit Game, XeSS frame generation, Frame Warp's menu row, shader packs and
 several other features had lost their wiring.
 
-**Default settings files** for everything this merge adds:
-[menu options](docs/scarymerge-menu_style.example.ini) (copy as `menu_style.ini`) and
-[settings.ini lines](docs/scarymerge-settings.example.ini). Each says where it goes. Every value
-is at its default.
+**The ScaryMerge setup.** [config/scarymerge](config/scarymerge) holds every option this merge
+adds, with the improvements turned on: full-resolution DLAA, 16x anisotropic filtering, the
+game's second temporal blur bypassed, faster unpacking while streaming, and no lens flare or aim
+vignette. Start the game once, close it, then run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File config\scarymerge\apply.ps1 -Data "<your data folder>"
+```
+
+It keeps a `.before-scarymerge` copy of your files. Full-resolution drawing costs frame rate; set
+`upscaler_mode = quality` in `settings.ini` if you want it back. Files with every value at its
+default are in [docs](docs): [menu options](docs/scarymerge-menu_style.example.ini),
+[settings.ini lines](docs/scarymerge-settings.example.ini).
 
 The first start after updating compiles every shader again. It takes several minutes and the
 game takes no input while it does.
 
 ## Benchmarks
 
-No frame rate figures yet. They are being measured again, because the picture fault above made
-earlier runs draw less than a whole frame.
+Opening scene, 1920x1080 output, DLSS performance (960x544 drawn), frame generation off, Reflex on,
+60 fps cap, shaders warmed, three runs of each build, taken in turn:
+
+| Build | Median frame rate, each run | Frame time |
+|---|---|---|
+| Previous merge (Dec 12), with the same five shaders removed | 28.8, 28.7, 28.9 fps | 34.6 to 34.8 ms |
+| This release | 36.7, 33.4, 35.7 fps | 27.3 to 29.9 ms |
+
+Read it as roughly a fifth to a quarter faster in this one scene, not as a promise: the runs were
+not perfectly still (some had controller input), and the card was only 58 to 78 % busy, so the
+processor was the limit. Plain LarpCity is not in the table because the scripted runs never got
+it into the game. These figures are at DLSS performance, not the setup above, which draws four
+times as many pixels and is slower.
 
 | Test PC | |
 |---|---|
@@ -85,7 +105,7 @@ earlier runs draw less than a whole frame.
 | Memory | 64 GB DDR4-3200 |
 | Graphics card | NVIDIA GeForce RTX 4070 Ti, 12 GB, driver 621.47 |
 | System | Windows 11 Pro (build 26300), High performance power plan, NVMe SSDs |
-| Picture | 1920x1080 output, DLSS |
+| Picture | 1920x1080 output |
 
 ## Not included
 
