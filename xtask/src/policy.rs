@@ -24,6 +24,8 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     "h", "cpp",
     // larp's setup launchers, example controls file and frame-report tools (plain text we wrote).
     "bat", "ini", "py",
+    // larpcity's Nix development shell and its workflow test.
+    "nix", "cjs",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
@@ -36,6 +38,13 @@ const ALLOWED_NAMES: &[&str] = &[
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    ".envrc",
+    "config.example.env",
+    // larpcity's keyboard and mouse tables (input context and action hashes, with a few
+    // context names). Allowed because larpcity tracks them and its code includes them;
+    // they describe the game's input setup, so the owner may want them out.
+    "keymap_context_actions.tsv",
+    "keymap_ui_menu_contexts.tsv",
 ];
 
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
