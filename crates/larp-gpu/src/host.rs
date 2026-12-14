@@ -294,6 +294,10 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// The 1x1 mid-grey stand-in for plain 2D shader views waiting for an
+    /// upload or unmade ([`Host::neutral_texture`]), in `NEUTRAL_SHADER_READ`.
+    neutral: OnceLock<ID3D12Resource>,
+    neutral_init: Mutex<()>,
     /// Whether `copy_send_refs` batches overlapping runs into one list with a
     /// `D3D12_BARRIER_TYPE_GLOBAL` enhanced barrier, resolved per adapter/Host
     /// (`false` on native AMD Windows by default; Wine and other vendors retain batching).
@@ -5177,6 +5181,8 @@ fn create() -> windows::core::Result<Host> {
             presenter: Mutex::new(None),
             pix_queue_events: [Mutex::default(), Mutex::default()],
             adapter,
+            neutral,
+            neutral_init: Mutex::new(()),
             copy_enhanced_barrier,
             nvidia_driver,
             uma,
@@ -13876,7 +13882,6 @@ impl Host {
         after: [u64; 2],
     ) -> Option<Sent> {
         let queue = if late { queue } else { crate::queues::GRAPHICS };
-        sendprep::begin();
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
         #[cfg(feature = "diagnostics")]
@@ -13907,7 +13912,6 @@ impl Host {
         if !late {
             self.settle(&mut submitted, WHY_SYNC);
         } else if let Some(why) = late_blocked(runs) {
-            sendprep::blocked();
             if why == WHY_READ {
                 #[cfg(feature = "diagnostics")]
                 let read_settle = ReadSettle::begin(runs);
@@ -14038,7 +14042,6 @@ impl Host {
                 // (only for the flights that write what it reads), and the
                 // asking again (the landing wrote title memory).
                 if late && recheck_plan() && late_blocked(runs) == Some(WHY_READ) {
-                    sendprep::blocked();
                     let settling = std::time::Instant::now();
                     {
                         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
@@ -14054,7 +14057,6 @@ impl Host {
                 // are settled, and the asking made again: the copy-back wrote
                 // title memory, which other copies of it must see.
                 if behind && stale_under_flights(runs) {
-                    sendprep::blocked();
                     let settling = std::time::Instant::now();
                     self.settle(&mut submitted, WHY_STALE);
                     settled += settling.elapsed();
@@ -14091,7 +14093,6 @@ impl Host {
                 if !waits.is_empty() {
                     let met = |line: &Line| waits.iter().any(|&(a, b)| touches(&line.written, a, b));
                     if met(&line()) {
-                        sendprep::blocked();
                         let waiting = std::time::Instant::now();
                         {
                             let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
@@ -14105,7 +14106,6 @@ impl Host {
                 }
             }
             let had_deferred = list.run_deferred(&mut batch);
-            sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             let first = lists.len();
             firsts.push(first);
@@ -14192,7 +14192,6 @@ impl Host {
         // write follows them in the same submission.
         let flown = late;
         if flown && self.card_results_low() {
-            sendprep::blocked();
             let settling = std::time::Instant::now();
             self.settle(&mut submitted, WHY_MOST);
             settled += settling.elapsed();
@@ -14339,7 +14338,6 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
-            sendprep::sent(queue, fence, runs);
             let mut closed: Vec<Closed> = Vec::new();
             let mut backs: Vec<(usize, usize)> = Vec::new();
             let mut writes: Vec<(usize, crate::queue::Written, usize, u64)> = Vec::new();

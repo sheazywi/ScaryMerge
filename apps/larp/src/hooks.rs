@@ -3039,7 +3039,6 @@ pub fn frame_reset_for_hud(base: usize, mode: &larp_game::hooks::UpscalerMode) -
 /// callback of the reset after it.
 extern "system" fn reset_sizes() {
     larp_hle::dlss::resetting();
-    crate::temporal_scale::apply();
     crate::hud_virtual::resetting();
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was, which takes nothing and returns nothing.

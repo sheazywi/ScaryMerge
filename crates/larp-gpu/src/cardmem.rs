@@ -91,49 +91,14 @@ pub(crate) fn class(pool: Pool) -> Class {
     }
 }
 
-/// The budget the launch asked for, in bytes; 0: the system's. The memory
-/// watch's trim lowers it for a while ([`press`]).
+/// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
-/// The launch's own ([`ask`]), which [`press`] goes back to.
-static LAUNCH: AtomicU64 = AtomicU64::new(0);
-
-/// The memory watch's trim (`crate::memwatch`): the budget is held at
-/// `budget` bytes, or the launch's where lower (0: back to the launch's).
-/// The once-a-frame look loads it as it loads the launch's, so what this
-/// module does near the target follows with nothing added to the frame: kept
-/// mip textures dropped, empty heaps past [`SPARES_TIGHT`] given back, no new
-/// heap or card copy past it.
-pub(crate) fn press(budget: u64) {
-    ASKED.store(held(LAUNCH.load(Relaxed), budget), Relaxed);
-}
-
-/// The lower of two budgets, 0 standing for none.
-fn held(launch: u64, budget: u64) -> u64 {
-    match (launch, budget) {
-        (0, b) | (b, 0) => b,
-        (l, b) => l.min(b),
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn the_trim_holds_the_lower_budget() {
-    assert_eq!(held(0, 0), 0);
-    assert_eq!(held(0, 9 << 30), 9 << 30);
-    assert_eq!(held(8 << 30, 0), 8 << 30);
-    assert_eq!(held(8 << 30, 9 << 30), 8 << 30);
-    assert_eq!(held(10 << 30, 9 << 30), 9 << 30);
-}
 
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
-/// is lower. Call before the title runs. `LARP_PRETEND_GPU=pascal` holds it
-/// to an 11 GB card's (`crate::hostcaps`).
+/// is lower. Call before the title runs.
 pub fn ask(budget: Option<u64>) {
-    let pascal = crate::hostcaps::pretend_pascal().then_some(crate::hostcaps::PASCAL_BUDGET_MB << 20);
-    let budget = budget.into_iter().chain(pascal).min();
     ASKED.store(budget.unwrap_or(0), Relaxed);
-    LAUNCH.store(budget.unwrap_or(0), Relaxed);
     if let Some(b) = budget {
         tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);
     }
@@ -160,10 +125,9 @@ impl Figures {
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
     /// textures of the next frames take with no heap made. A sixteenth of
-    /// the budget, between [`RESERVE_LEAST`] and [`RESERVE_MOST`]; `LARP_CARD_RESERVE_MB`
-    /// in its place where set ([`reserve_switch`]).
+    /// the budget, between [`RESERVE_LEAST`] and [`RESERVE_MOST`].
     pub(crate) fn reserve(&self) -> u64 {
-        reserve_switch().unwrap_or_else(|| (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST))
+        (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
 }
 
@@ -252,7 +216,12 @@ fn look() -> (Option<Figures>, u64) {
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
         return (l.figures, l.heaps);
     }
-    l.figures = allocation_figures(host);
+    let asked = ASKED.load(Relaxed);
+    l.figures = host.video_memory().map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
     PLACED_SINCE.store(0, Relaxed);
@@ -875,11 +844,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
-        match (f.budget < f.system, ASKED.load(Relaxed) == LAUNCH.load(Relaxed)) {
-            (false, _) => "",
-            (true, true) => " (--card-budget)",
-            (true, false) => " (held by the memory watch's trim)",
-        },
+        if f.budget < f.system { " (--card-budget)" } else { "" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],

@@ -695,6 +695,13 @@ fn list_bytes_in(dir: &Path) -> io::Result<Vec<u8>> {
     read_or_empty(&dir.join(FILE))
 }
 
+/// How many creations the list in `dir` holds (`super::precompile`'s stamp).
+pub(crate) fn listed_count(dir: &Path) -> io::Result<usize> {
+    let mut count = 0;
+    visit_listed(&list_bytes_in(dir)?, |_| count += 1);
+    Ok(count)
+}
+
 /// First 8 bytes of a BLAKE3 digest as big-endian `u64`, matching the 16
 /// lowercase hex digits of `Shader::hash` without heap allocation.
 fn short_hash(full: blake3::Hash) -> u64 {

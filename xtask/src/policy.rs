@@ -13,6 +13,9 @@ use anyhow::{Context, Result, bail};
 // (The translator's `lower.rs` and the host's `host.rs` are about 700 KiB of source each;
 // the limit was 640 KiB before larp and larp-dilih were merged.)
 const MAX_FILE_SIZE: usize = 768 * 1024;
+/// Source files that are over the limit in larpcity's own tree: not split here, which
+/// would conflict at every re-merge.
+const UPSTREAM_OVERSIZE: &[&str] = &["crates/larp-gpu/src/host.rs", "crates/larp-shader/src/emit/lower.rs"];
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
@@ -168,7 +171,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    if content.len() > MAX_FILE_SIZE && !UPSTREAM_OVERSIZE.contains(&path) {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()

@@ -25,6 +25,12 @@ pub fn on(name: &str) -> bool {
     value_on(name, std::env::var_os(name).as_deref())
 }
 
+/// Like [`on`], but enable the feature when no override was supplied.
+pub fn on_by_default(name: &str) -> bool {
+    let v = std::env::var_os(name);
+    v.is_none() || value_on(name, v.as_deref())
+}
+
 /// Read a switch from a value already read, as [`on`] does; `name` is only
 /// for the warning. For a reader that keeps its own value parser (for
 /// example a `controls.ini` switch), so such a value takes the same

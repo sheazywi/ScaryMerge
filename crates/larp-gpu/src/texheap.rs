@@ -107,6 +107,10 @@ const SMALL_CARD: u64 = 10 << 30;
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
 /// unknown, the default).
 pub(crate) fn block_for(dedicated: u64) -> u64 {
+    // `LARP_TEX_BLOCK_MB` (8 to 256) sets it; unset or `auto`: by the card.
+    if let Some(mb) = std::env::var("LARP_TEX_BLOCK_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| (8..=256).contains(mb)) {
+        return mb << 20;
+    }
     if dedicated != 0 && dedicated < SMALL_CARD { SMALL_CARD_BLOCK } else { BLOCK }
 }
 
