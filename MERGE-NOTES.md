@@ -18,7 +18,7 @@ to; both upstream push URLs are disabled.
 ## Fifth re-merge (2026-12-14): larpcity 89090d5f
 
 `larp-upstream/main` at `89090d5f` merged into the F10 build (`19ae6ff1`). larpcity wins
-wherever both do the same thing. Tests: 3,374 pass with shader pack built from this commit;
+wherever both do the same thing. Tests: 3,394 pass with the shader pack built from this merge and the ports below;
 two larp-gpu tests that use `loom` were skipped (the crate was not downloaded). The default
 and diagnostics builds compile. Nothing in this build has been run in the game.
 
@@ -69,6 +69,46 @@ pins and are older than this code. The default folder is not affected.
 exceptions by path: they look game-derived, larpcity tracks them and its code includes them,
 and **the owner has not decided** whether to keep them. `host.rs` and `lower.rs` are over the
 size limit, as in larpcity's tree.
+
+### Ported from the other forks (2026-12-14, second pass)
+
+Only self-contained pieces that fit larpcity's code. **None of this has been run in the game**,
+and the defaults were tested on each fork's own base, not on larpcity `89090d5f`.
+
+| From | What | Default, how to turn off |
+|---|---|---|
+| DILIH 1.4 | recording threads take the heaviest render phases first | on; `LARP_SUBRENDER_LPT=0` |
+| DILIH 1.4.1 | ready phases may also jump the queue | on; `LARP_LPT_DYNAMIC_POP=0` |
+| DILIH 1.4 | `precompile` thread cap by installed memory | on; `LARP_PRECOMPILE_MEMORY_CAP=0` |
+| VODKA | branch on the plain condition (AMD lost sunlight) | always |
+| VODKA | copy slab off switch | `LARP_COPY_SLAB=0` turns slabs off |
+| GimzzyLarp 4.8 | cube map least level under a sharpness bias; one-tap point sampling | always |
+| GimzzyLarp 4.8 | two shadow shader fixes in larpcity's replacements (applied by `scripts/scary-shaders.py`) | always |
+| GimzzyLarp 4.8 | medium textures in their own video memory heaps | on; `LARP_TEX_MEDIUM_KB=0` |
+| GimzzyLarp 4.8 | kept mip levels dropped over the memory target | on; `LARP_KEPT_OVER_DROP=0` |
+| Golden Hour 0.5.0 (bandaid fork, DILIH 1.4) | fused multiply-adds split (NVIDIA shadow blocks) | on; `LARP_FMA_SPLIT=0` |
+| Golden Hour (SAS) | no limit on motion vectors in fast camera turns | on; `LARP_TURN_LIMIT=1` keeps the limit |
+| Golden Hour (GimzzyLarp) | Per-Monitor V2 DPI awareness | on; `LARP_DPI_AWARE=0` |
+
+The shader translator changed, so the first start translates every shader again.
+
+**Not ported:**
+
+- DILIH 1.4/1.4.1 translator passes (`LARP_SMEM_VEC`, `LARP_EXCHANGE_OPT`, `LARP_LDS_ONE_HALF`,
+  `LARP_SHADER_D2`) sit on DILIH's split translator, not on larpcity's `lower.rs`. Its barrier and
+  ray-tracing changes (`LARP_DEEP_BARRIERS`, `LARP_RT_PARALLEL_BUILDS`, `LARP_NARROW_INDIRECT`,
+  `LARP_WDDM_BATCH`, `LARP_RT_LEAN`, `LARP_RT_POST_BUILD_SYNC`) and pipeline give-back
+  (`LARP_PIPELINES_REASK` / `_CAP`) sit on code larpcity has rewritten. Its keyboard and mouse
+  stack, launcher, themes and save manager were left out as before; its keyboard fixes (#378,
+  #365, #380) were not checked against larpcity's controls.
+- Already in larpcity: the wait budget of the newest frame, the 64-bit vertex range check, the
+  larger alias pool, the Radeon tile flags, the glass prepass skip on AMD.
+- VODKA 0.7.2-dev's large bundle, adaptive mip limit, sidecar check for its own updater.
+- GimzzyLarp: DLSS exposure (diagnostics builds only), hair strand root SRV (not tried by them),
+  site tables, DualSense support, processor patches, launcher and component updater.
+- Golden Hour: HDR plane order and interface edges (larpcity's HDR code differs, no HDR screen to
+  test), 40 fps pacing and Reflex cap (larpcity's pacing), SAS keyboard layer, truekeys, VISE and
+  every binary.
 
 ## ScaryMerge F10 build (2026-12-12)
 
