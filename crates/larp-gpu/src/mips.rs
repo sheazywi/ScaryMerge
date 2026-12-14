@@ -1877,10 +1877,11 @@ impl Store {
 /// The most kept bytes dropped in one frame for the use over the card's target.
 const OVER_STEP: u64 = 64 << 20;
 
-/// Kept textures go while the use is over the target (`LARP_KEPT_OVER_DROP=0`: they do not).
+/// `LARP_KEPT_OVER_DROP=1`: kept textures go while the use is over the target. Off by default
+/// here while black textures seen on 2026-12-14 are unexplained.
 fn over_drop() -> bool {
     static ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_KEPT_OVER_DROP"));
+        std::sync::LazyLock::new(|| larp_core::switch::on("LARP_KEPT_OVER_DROP"));
     *ON
 }
 

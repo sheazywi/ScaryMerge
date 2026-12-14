@@ -96,8 +96,8 @@ and the defaults were tested on each fork's own base, not on larpcity `89090d5f`
 | VODKA | copy slab off switch | `LARP_COPY_SLAB=0` turns slabs off |
 | GimzzyLarp 4.8 | cube map least level under a sharpness bias; one-tap point sampling | always |
 | GimzzyLarp 4.8 | two shadow shader fixes in larpcity's replacements (applied by `scripts/scary-shaders.py`) | always |
-| GimzzyLarp 4.8 | medium textures in their own video memory heaps | on; `LARP_TEX_MEDIUM_KB=0` |
-| GimzzyLarp 4.8 | kept mip levels dropped over the memory target | on; `LARP_KEPT_OVER_DROP=0` |
+| GimzzyLarp 4.8 | medium textures in their own video memory heaps | off since 2026-12-14 (black textures, unexplained); `LARP_TEX_MEDIUM_KB=2048` |
+| GimzzyLarp 4.8 | kept mip levels dropped over the memory target | off since 2026-12-14 (black textures, unexplained); `LARP_KEPT_OVER_DROP=1` |
 | Golden Hour 0.5.0 (bandaid fork, DILIH 1.4) | fused multiply-adds split (NVIDIA shadow blocks) | on; `LARP_FMA_SPLIT=0` |
 | Golden Hour (SAS) | no limit on motion vectors in fast camera turns | on; `LARP_TURN_LIMIT=1` keeps the limit |
 | Golden Hour (GimzzyLarp) | Per-Monitor V2 DPI awareness | on; `LARP_DPI_AWARE=0` |

@@ -180,8 +180,8 @@ The F10 unit tests set `LARP_TEST_F10_CONTROLS_CHILD` to the parent test process
 | `LARP_SUBRENDER_GANTT` | file path | off | Writes each render phase's start and end per recording thread to a CSV file. |
 | `LARP_PRECOMPILE_MEMORY_CAP` | switch word | on | `larp precompile` without `--jobs` uses at most 4 threads up to 16 GB of RAM, 6 to 24, 12 to 32, 16 to 64, 24 above. |
 | `LARP_COPY_SLAB` | switch word | on | Owned host copies take ranges of shared heaps; `0` commits each on its own. |
-| `LARP_TEX_MEDIUM_KB` | integer (KiB), `0` | `2048` | Textures up to this size have video memory heaps of their own, so their churn does not leave unusable holes between large textures; `0` shares the large ones' heaps. From GimzzyLarp. |
-| `LARP_KEPT_OVER_DROP` | switch word | on | While video memory use is over its target, kept mip levels are dropped (at most 64 MiB a frame). From GimzzyLarp. |
+| `LARP_TEX_MEDIUM_KB` | integer (KiB), `0` | `0` | Textures up to this size have video memory heaps of their own, so their churn does not leave unusable holes between large textures; `0` shares the large ones' heaps. From GimzzyLarp, which uses `2048`. |
+| `LARP_KEPT_OVER_DROP` | switch word | off | While video memory use is over its target, kept mip levels are dropped (at most 64 MiB a frame). From GimzzyLarp. |
 | `LARP_FMA_SPLIT` | `0` | on | The console's fused f32 multiply-adds are a multiply then an add; `0` keeps DXIL `FMad`, under which NVIDIA shadowed sunlit faces in blocks. Shaders are translated again when this changes. |
 | `LARP_TURN_LIMIT` | `1` | off | `1` keeps the game's limit on how far motion vectors follow a fast camera turn (without the limit, less ghosting with upscaling and frame generation). |
 | `LARP_DPI_AWARE` | switch word | on | The process is Per-Monitor V2 DPI aware, so a scaled display (125%, 150%) does not stretch the picture; `0` declares nothing. |

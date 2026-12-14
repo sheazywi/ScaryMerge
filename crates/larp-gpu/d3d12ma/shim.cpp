@@ -53,8 +53,9 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     made.block = block;
     // Medium textures (1024x1024 and under, 2 MB) have heaps of their own, as the small ones do:
     // a long drive left 3 to 4 GB free in heaps in which no large texture fitted, with the card
-    // past its budget. `LARP_TEX_MEDIUM_KB=0` puts them back with the large ones. (GimzzyLarp.)
-    made.medium = 2048ull << 10;
+    // past its budget. `LARP_TEX_MEDIUM_KB=2048` turns that on; it is off by default here while
+    // black textures seen on 2026-12-14 are unexplained. (GimzzyLarp.)
+    made.medium = 0;
     if (const char* kb = getenv("LARP_TEX_MEDIUM_KB")) made.medium = (UINT64)strtoull(kb, nullptr, 10) << 10;
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
     for (int i = 0; SUCCEEDED(hr) && i < 4; ++i) {

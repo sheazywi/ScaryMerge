@@ -48,11 +48,13 @@ input handling, weather fix and frame pacing replacing several older ScaryMerge 
 | Recording threads start the heaviest render phases first | DILIH 1.4 | `LARP_SUBRENDER_LPT=0` |
 | A render phase that becomes ready may jump the queue | DILIH 1.4.1 | `LARP_LPT_DYNAMIC_POP=0` |
 | `larp precompile` limits its threads by installed memory | DILIH 1.4 | `LARP_PRECOMPILE_MEMORY_CAP=0` |
-| Medium textures get video memory heaps of their own | GimzzyLarp | `LARP_TEX_MEDIUM_KB=0` |
-| Kept textures are dropped when video memory is over budget | GimzzyLarp | `LARP_KEPT_OVER_DROP=0` |
 | Multiply-adds split, against blocky shadows on NVIDIA | DILIH 1.4 | `LARP_FMA_SPLIT=0` |
 | No limit on motion vectors in fast camera turns (less ghosting) | Golden Hour | `LARP_TURN_LIMIT=1` |
 | Sharp picture with Windows display scaling | GimzzyLarp | `LARP_DPI_AWARE=0` |
+
+Off by default, because black textures were seen once in testing and the cause is not known yet:
+separate video memory heaps for medium textures (`LARP_TEX_MEDIUM_KB=2048`) and dropping kept
+textures when video memory is over budget (`LARP_KEPT_OVER_DROP=1`), both from GimzzyLarp.
 
 Always on: a shader branch fix for lost sunlight on AMD (VODKA), cube map detail level, plain
 point sampling and two shadow shader fixes (GimzzyLarp), and an off switch for copy slabs
@@ -106,6 +108,11 @@ times as many pixels and is slower.
 | Graphics card | NVIDIA GeForce RTX 4070 Ti, 12 GB, driver 621.47 |
 | System | Windows 11 Pro (build 26300), High performance power plan, NVMe SSDs |
 | Picture | 1920x1080 output |
+
+## Known problems
+
+- Dark patches on some surfaces, and once a character's clothes drawn solid black. Not explained.
+- The game stops for a few seconds, at worst over ten, when it compiles a shader it has not seen.
 
 ## Not included
 
