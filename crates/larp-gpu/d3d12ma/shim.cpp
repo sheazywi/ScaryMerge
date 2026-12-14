@@ -2,7 +2,7 @@
 // released but for one change, marked `larp:`, in `BlockMetadata_TLSF::CreateAllocationRequest`;
 // LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
 //
-// A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
+// A texture is placed in a piece of a heap of one of four pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
 // and the textures placed on 4 KiB apart from the others (below).
 // The pools have a fixed heap size. That is what keeps the allocator's own budget rule out: in its
@@ -23,15 +23,18 @@
 // The piece is the texture's private data, so it goes back to the allocator when the host destroys
 // the texture, whoever held it last.
 #include "D3D12MemAlloc.h"
+#include <stdlib.h>
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
 static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f, 0x0b, 0x2a, 0x9c, 0x44 } };
 
 struct Heaps {
     D3D12MA::Allocator* allocator;
-    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
-    D3D12MA::Pool* pools[3];
+    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets),
+    // [3] medium textures (no targets, up to `medium` bytes).
+    D3D12MA::Pool* pools[4];
     UINT64 block;
+    UINT64 medium;
 };
 
 static D3D12_HEAP_FLAGS holds(int target) {
@@ -48,8 +51,13 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
     Heaps made = {};
     made.block = block;
+    // Medium textures (1024x1024 and under, 2 MB) have heaps of their own, as the small ones do:
+    // a long drive left 3 to 4 GB free in heaps in which no large texture fitted, with the card
+    // past its budget. `LARP_TEX_MEDIUM_KB=0` puts them back with the large ones. (GimzzyLarp.)
+    made.medium = 2048ull << 10;
+    if (const char* kb = getenv("LARP_TEX_MEDIUM_KB")) made.medium = (UINT64)strtoull(kb, nullptr, 10) << 10;
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
-    for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+    for (int i = 0; SUCCEEDED(hr) && i < 4; ++i) {
         D3D12MA::POOL_DESC pool = {};
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
@@ -120,7 +128,8 @@ static HRESULT allocate(Heaps* heaps, const D3D12_RESOURCE_ALLOCATION_INFO* info
         *how = 2;
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[on_small ? 2 : target];
+        const int pool = on_small ? 2 : target ? 1 : (heaps->medium && info->SizeInBytes <= heaps->medium) ? 3 : 0;
+        in.CustomPool = heaps->pools[pool];
         in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (FAILED(hr) && !grow) {

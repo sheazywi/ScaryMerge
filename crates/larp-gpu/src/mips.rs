@@ -1819,11 +1819,24 @@ impl Store {
         self.limit = kept_limit(Some(f.target()), kept_cap());
         CAP_NOW.store(self.limit, Relaxed);
         self.trim_to_limit(frame);
-        let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
             return;
         }
+        // With the use over the target itself, free room in the texture heaps is no help: it is
+        // holes between live textures, so the heaps stay, and the count below takes it as room
+        // and drops nothing (GimzzyLarp's logs: the card 500 MB over for an hour, 2-3 GB kept).
+        // Kept textures go then, at most `OVER_STEP` a frame, so heaps empty and are let go.
+        let over = f.used.saturating_sub(f.target());
+        if over > 0 && over_drop() {
+            let mut freed = 0;
+            while freed < over.min(OVER_STEP) {
+                let Some(bytes) = self.drop_oldest(frame) else { break };
+                DROPPED_BY[1].fetch_add(bytes, Relaxed);
+                freed += bytes;
+            }
+        }
+        let going: u64 = self.going.iter().map(|g| g.2).sum();
         let heap_bytes = {
             let _zone = larp_tracy::zone_fine!("mips: check texture heap usage");
             crate::texheap::bytes()
@@ -1859,6 +1872,16 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s.bytes)
     }
+}
+
+/// The most kept bytes dropped in one frame for the use over the card's target.
+const OVER_STEP: u64 = 64 << 20;
+
+/// Kept textures go while the use is over the target (`LARP_KEPT_OVER_DROP=0`: they do not).
+fn over_drop() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_KEPT_OVER_DROP"));
+    *ON
 }
 
 /// An explicit launch limit takes precedence over the target-based ceiling,

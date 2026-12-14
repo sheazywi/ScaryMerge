@@ -122,6 +122,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PRECOMPILE_MEMORY_CAP",
     // Which heap a host copy's memory comes from.
     "LARP_COPY_SLAB",
+    // Which texture heaps and kept mips stay in video memory.
+    "LARP_TEX_MEDIUM_KB",
+    "LARP_KEPT_OVER_DROP",
     // The recording threads' priority (`larp-gpu` `list`): raising them
     // changes when lists are recorded, never what a pipeline's description
     // is, so an `=ab` A/B run keeps the manifest (and its A/B segments
