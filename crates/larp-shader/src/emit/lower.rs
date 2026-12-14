@@ -9440,6 +9440,22 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, zeros, signed, r)
     }
 
+    /// A console f32 fused multiply-add (`v_fma_f32`, `v_fmaak_f32`, `v_fmamk_f32`,
+    /// `v_fmac_f32`): a multiply then an add. DXIL has no fused f32 form, and `FMad` is one
+    /// a driver may or may not fuse: the difference of two near-equal products (a normal
+    /// rebuilt from a depth slope) then came out wrong on NVIDIA, and a tiled shadow pass
+    /// (0xab5455fc6abb804f) shadowed sunlit faces in hard 16x16 blocks. `LARP_FMA_SPLIT=0`
+    /// keeps `FMad`. (The bandaid larp fork, by way of DILIH 1.4.)
+    fn fused(&mut self, a: V, b: V, c: V) -> V {
+        static SPLIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*SPLIT.get_or_init(|| std::env::var_os("LARP_FMA_SPLIT").is_none_or(|v| v != "0")) {
+            return self.fmad(a, b, c);
+        }
+        let blk = self.cur;
+        let m = self.s.m.bin(blk, Bin::Mul, a, b);
+        self.s.m.bin(blk, Bin::Add, m, c)
+    }
+
     fn fmad(&mut self, a: V, b: V, c: V) -> V {
         self.s.op(
             self.cur,
@@ -16230,9 +16246,9 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_fma_f32" | "v_fmaak_f32" | "v_fmamk_f32" => {
-                // shortcut: DXIL has no fused f32 multiply-add; FMad lets the driver fuse.
+                // shortcut: DXIL has no fused f32 multiply-add ([`Self::fused`]).
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = self.fmad(a, bb, cc);
+                let r = self.fused(a, bb, cc);
                 float(self, r)
             }
             "v_div_scale_f32" => {
@@ -16398,7 +16414,7 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let r = match name {
-                    "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_fmac_f32" => self.fused(a, bb, acc),
                     "v_mac_f32" => {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)

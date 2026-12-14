@@ -337,6 +337,8 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::fov::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
+    // Motion vectors keep up with fast camera turns (`LARP_TURN_LIMIT=1` keeps the title's limit).
+    crate::hooks::turn_limit(&hash, image.base());
     // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };

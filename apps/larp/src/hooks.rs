@@ -3525,6 +3525,28 @@ extern "system" fn rain_height_range_read() -> usize {
     larp_hle::rainrange::read()
 }
 
+/// Takes out the title's limit on how far its motion vectors follow a fast camera turn
+/// (`larp_game::hooks::TurnLimit`); without it upscaling and frame generation ghost in
+/// fast mouse turns. `LARP_TURN_LIMIT=1` leaves it. Call before the title runs.
+pub fn turn_limit(blake3_hex: &str, base: usize) {
+    let Some(t) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
+        tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
+        return;
+    };
+    if larp_core::switch::on("LARP_TURN_LIMIT") {
+        tracing::info!("hook: the title's limit on the camera's turn between frames is left (LARP_TURN_LIMIT=1)");
+        return;
+    }
+    let j = t.jump;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code
+    // runs yet; `patch` checks the old bytes, and the jump becomes nops of its length (the way
+    // of a slow turn).
+    match unsafe { larp_loader::patch(base + j.rva, j.old, j.new) } {
+        Ok(()) => tracing::info!("hook: motion vectors follow the camera through fast turns (title+{:#x})", j.rva),
+        Err(e) => tracing::warn!("hook: the turn limit at title+{:#x} not patched: {e}; the motion vectors of fast turns stay short", j.rva),
+    }
+}
+
 /// Detours the rain collision phase's prepare and retargets the height
 /// map build's two reads of the phase's height range in the image at
 /// `base`, if it is a build we have them for: the build then turns a

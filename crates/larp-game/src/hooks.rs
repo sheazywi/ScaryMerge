@@ -74,6 +74,15 @@ pub struct Load {
     pub new: &'static [u8],
 }
 
+/// The limit on the camera's turn between two frames, past which the title shortens
+/// the move it writes into its motion vectors: a fast mouse turn of 530 pixels a
+/// frame was given as 105, and upscalers and frame generation drew the character
+/// twice. Found by SAS (SAS CNF LARP LAUNCHER 1.4.2, GPL-3.0).
+#[derive(Debug, Clone, Copy)]
+pub struct TurnLimit {
+    pub jump: Load,
+}
+
 /// Title functions the pieces' replacements call, by offset in the image.
 #[derive(Debug, Clone, Copy)]
 pub struct PiecesCalls {
@@ -1439,6 +1448,9 @@ pub struct Hooks {
     pub video_planes: Option<VideoPlanes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
+    /// The title's limit on how far its motion vectors follow a fast camera turn
+    /// ([`TurnLimit`]).
+    pub turn_limit: Option<TurnLimit>,
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
@@ -2215,6 +2227,10 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         draw_record_at: 0x60,
         draw_record: 92,
+    }),
+    turn_limit: Some(TurnLimit {
+        // In the set-up of a viewport from a camera frame: `ja +326h` becomes nops.
+        jump: Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] },
     }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
