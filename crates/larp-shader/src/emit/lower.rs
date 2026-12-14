@@ -19463,10 +19463,9 @@ impl<'a> Lower<'a> {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
                     // changes of the face coordinates (the face is one
-                    // unit wide). The level they select is taken from the
-                    // longer of the two, in texels, and sampled directly.
-                    // shortcut: no anisotropic filtering for these samples
-                    // (the longer axis alone decides the level).
+                    // unit wide). The footprint is kept isotropic: the
+                    // longer of the two decides the level.
+                    // shortcut: no anisotropic filtering for these samples.
                     let mut len = [fu; 2];
                     for (axis, slot) in len.iter_mut().enumerate() {
                         let mut sum = self.s.m.f32(0);
@@ -19479,30 +19478,35 @@ impl<'a> Lower<'a> {
                         *slot = self.unary(24, sum); // square root
                     }
                     let longer = self.binary(35, len[0], len[1]); // maximum
-                    let i32t = self.s.t.i32;
-                    let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
-                    let z = self.s.m.i32(0);
-                    let d = self
-                        .s
-                        .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, z]);
-                    let width = self.s.m.extract(c, d, 0);
-                    let width = self.s.m.cast(c, Cast::UiToFp, width, self.s.t.f32);
-                    let texels = self.s.m.bin(c, Bin::Mul, longer, width);
-                    // DXIL unary opcode 23 (`Log`) is base-2 log (`log2`); a
-                    // length of 0 gives minus infinity, which the sampler
-                    // clamps to level 0.
-                    let lod = self.unary(23, texels);
-                    // SampleLevel takes no clamp, so the instruction's least
-                    // level (`_cl`), which the other samples hand to the
-                    // host's sampler, is applied to the level here.
-                    let lod = if has_cl {
-                        self.binary(35, lod, clamp) // maximum
-                    } else {
-                        lod
-                    };
                     args.extend(&os);
-                    args.push(lod);
-                    Some(("sampleLevel.f32", 62))
+                    if has_cl {
+                        // SampleLevel adds the sampler's bias after its argument and takes no
+                        // least level, so a level clamped here was then biased below it.
+                        // SampleGrad applies the bias, the sampler's limits and the
+                        // instruction's least level itself (from Legend,
+                        // github.com/fixafail/Legend, GPL-3.0-or-later, by way of GimzzyLarp).
+                        let face = addr_packed(self, coord_base, 2)?;
+                        let face = to_float(self, face);
+                        args.extend(self.cube_lod_gradients(face, longer));
+                        args.push(clamp);
+                        Some(("sampleGrad.f32", 63))
+                    } else {
+                        let i32t = self.s.t.i32;
+                        let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                        let z = self.s.m.i32(0);
+                        let d = self
+                            .s
+                            .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, z]);
+                        let width = self.s.m.extract(c, d, 0);
+                        let width = self.s.m.cast(c, Cast::UiToFp, width, self.s.t.f32);
+                        let texels = self.s.m.bin(c, Bin::Mul, longer, width);
+                        // DXIL unary opcode 23 (`Log`) is base-2 log (`log2`); a
+                        // length of 0 gives minus infinity, which the sampler
+                        // clamps to level 0.
+                        let lod = self.unary(23, texels);
+                        args.push(lod);
+                        Some(("sampleLevel.f32", 62))
+                    }
                 }
                 63 => {
                     let mut g = vec![fu; 6];
@@ -19808,6 +19812,28 @@ impl<'a> Lower<'a> {
     /// host's cube sampling turns back into the same texel.
     // shortcut: the view is taken as a cube, not a cube array (whose face
     // operand adds 8 × the slice).
+    /// Two perpendicular direction derivatives of one length, for a cube sample's
+    /// isotropic footprint. A face unit spans two direction units at |major|=1 (see
+    /// [`Self::cube_direction`]): the major axis is left fixed and the other two carry
+    /// the derivatives, YZ on +-X, XZ on +-Y, XY on +-Z.
+    fn cube_lod_gradients(&mut self, face: V, length: V) -> [V; 6] {
+        let c = self.cur;
+        let zero = self.s.m.f32(0);
+        let two = self.s.m.f32(2.0f32.to_bits());
+        let four = self.s.m.f32(4.0f32.to_bits());
+        let d = self.s.m.bin(c, Bin::Mul, length, two);
+        let x = self.s.m.cmp(c, pred::OLT, face, two);
+        let xy = self.s.m.cmp(c, pred::OLT, face, four);
+        [
+            self.s.m.select(c, x, zero, d),
+            self.s.m.select(c, x, d, zero),
+            zero,
+            zero,
+            self.s.m.select(c, xy, zero, d),
+            self.s.m.select(c, xy, d, zero),
+        ]
+    }
+
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());

@@ -18,6 +18,33 @@ SOURCES = {
 }
 
 
+# Fixes to larpcity's replacements that another fork found, applied to the
+# assembled pack: (file, old, new, times it must be found).
+FIXES = [
+    # A lane that discards the read went past the array; the console's index is
+    # zero there (GimzzyLarp b64ac7ad, from Legend).
+    ("4e816e1ef600ddcf.compute.hlsl",
+     "_65[(_190 ? 0u : _6333) >> 2u];", "_65[0u];", 1),
+    # Two raw loads missed the view's byte offset (the same commit).
+    ("559d9f0184e15fe3.compute.hlsl",
+     "heap_srv_raw(_1783).Load<uint>((min(((_525 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0)",
+     "heap_srv_raw(_1783).Load<uint>(shifted(_1783, (min(((_525 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0))", 1),
+    ("559d9f0184e15fe3.compute.hlsl",
+     "heap_srv_raw(_5138).Load<uint>((min(WaveReadLaneFirst(_5109), 2147483584u) >> 2u) * 4 + 0)",
+     "heap_srv_raw(_5138).Load<uint>(shifted(_5138, (min(WaveReadLaneFirst(_5109), 2147483584u) >> 2u) * 4 + 0))", 1),
+]
+
+
+def apply_fixes(out):
+    for name, old, new, times in FIXES:
+        path = out / name
+        data = path.read_bytes()
+        found = data.count(old.encode())
+        if found != times:
+            raise SystemExit(f"{name}: a fix expected {times} place(s), found {found}")
+        path.write_bytes(data.replace(old.encode(), new.encode()))
+
+
 def sources(revision):
     data = subprocess.check_output(
         ["git", "archive", "--format=tar", revision, "shaders/replace"], cwd=ROOT
@@ -91,6 +118,7 @@ def main():
                         if member in files:
                             (out / member).write_bytes(files[member])
                     print(file, name, file=report)
+    apply_fixes(out)
 
 
 if __name__ == "__main__":
