@@ -160,7 +160,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.sm_streaming",
         &[
-            ("look.section.sm_vram_allocation", &["+sm_tex_block_mb", "+sm_card_reserve_mb", "+sm_kept_mips_mb", "+sm_alias_residency", "+sm_alias_share"]),
+            ("look.section.sm_vram_allocation", &["+sm_tex_block_mb", "+sm_card_reserve_mb", "+sm_kept_mips_mb", "+sm_alias_share"]),
             ("look.section.sm_descriptor_memory", &["+sm_views_table_trim", "+sm_views_table_keep", "+sm_views_table_spare", "+sm_layout_cache", "+sm_texture_at_cache"]),
             ("look.section.sm_memory_pressure", &["+sm_mem_watch", "+sm_mem_trim_pct", "+sm_driver_cache_trim"]),
         ],

@@ -625,6 +625,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_ANTILAG2"),
     },
     Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "Experimental. Requires NVIDIA RTX, nvngx_latewarp.dll and DLSS or FSR. On pauses during frame generation. Experimental FG warps direct DLSS-G outputs with separate HUD planes. Streamline uses standard Reflex.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0), c("experimental FG", 2.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP"),
+    },
+    Setting {
         key: "texture_detail",
         page: Page::Picture,
         label: "Texture detail",

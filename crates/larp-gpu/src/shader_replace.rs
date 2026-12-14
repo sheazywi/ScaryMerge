@@ -408,6 +408,35 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     entry(hash, stage).and_then(|f| pick_heap_variant(hash, stage, f))
 }
 
+/// A pack `LARP_SHADER_PACK` may name: a fixed list, never a path.
+fn pack_name(name: &str) -> Option<&'static str> {
+    ["combined", "larp", "vodka", "ocean", "darner", "gim"]
+        .into_iter()
+        .find(|candidate| name.trim().eq_ignore_ascii_case(candidate))
+}
+
+/// The staged pack `LARP_SHADER_PACK` names (`shader-packs\<name>` beside the
+/// program's folder), if it is complete.
+fn pack_folder() -> Option<PathBuf> {
+    let name = pack_name(&std::env::var("LARP_SHADER_PACK").ok()?)?;
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?.join("shader-packs").join(name);
+    if dir.join("complete.txt").is_file() {
+        tracing::info!(folder = %dir.display(), "ScaryMerge shader pack");
+        return Some(dir);
+    }
+    tracing::warn!(name, "shader pack not staged, using the regular shader folder");
+    None
+}
+
+#[cfg(test)]
+#[test]
+fn shader_pack_names_do_not_accept_paths() {
+    assert_eq!(pack_name("Vodka"), Some("vodka"));
+    assert_eq!(pack_name("../larp"), None);
+    assert_eq!(pack_name("merged"), None);
+}
+
 /// Reads the folder, once. Called at the start of `larp run` and
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for. `built` lists the build's base DXIL
@@ -420,6 +449,9 @@ pub fn open(built: &str) -> Result<(), String> {
                     "shader replacements: off (LARP_SHADER_REPLACE=0), every shader is the translation's"
                 );
                 return Ok(HashMap::new());
+            }
+            if let Some(dir) = pack_folder() {
+                return read(&dir, "").map(compact);
             }
             let named = std::env::var_os("LARP_SHADER_REPLACE").as_deref().and_then(named_folder);
             let (dir, expected) = match named {

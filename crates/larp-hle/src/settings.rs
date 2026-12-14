@@ -1372,6 +1372,21 @@ fn render_scale(def: &Setting, value: Option<f64>) -> Option<(u32, u32)> {
     Some((n.trim().parse().ok()?, d.trim().parse().ok()?))
 }
 
+/// `LARP_BYPASS_GAME_TAA=1` (off by default; DelusionFix v1.6.0, from CNF's larp source of
+/// 2026-12-07): read once.
+fn bypass_game_taa() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_BYPASS_GAME_TAA").is_some_and(|v| v == "1"))
+}
+
+/// The title's TAA left at "default" (`written` `None`) goes off while DLSS or FSR answers in place of
+/// the title's own upscaler (`upscaled`); anything else is `written` as it was.
+/// shortcut: switching to the title's own upscaler in F10 mid-run leaves TAA off until the next start;
+/// restore the title's value if the switch ever leaves A/B tests.
+fn bypass_taa(key: &str, written: Option<f64>, title: f64, upscaled: bool) -> Option<f64> {
+    if key == "taa" && upscaled && written.is_none() && title > 0.0 { Some(0.0) } else { written }
+}
+
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
 /// values into `block`, which the title is about to make current; the
 /// title's own values read from it first where ours are not in it.
@@ -1387,6 +1402,7 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let mut ours = Vec::new();
     let mut own = Vec::new();
+    let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
     for o in &mut s.opts {
         if o.def.key == "scaling_mode" {
             // The title's own upscaler renders at two thirds whatever its
@@ -1400,7 +1416,7 @@ pub unsafe fn applying(block: *mut u8) {
         if first {
             own.push((o.def.key, o.number(was)));
         }
-        match o.written() {
+        match bypass_taa(o.def.key, o.written(), was, taa_off) {
             None => {
                 if first || o.title.is_none() || !(draw_scale.is_some() && is_draw_scale_controlled(o.def.key)) {
                     o.title = Some(was);

@@ -332,8 +332,6 @@
         "look.start.prompts.label": "按钮图标",
         "look.start.sensitivity.about": "鼠标移动时镜头转动的幅度（默认 1）。",
         "look.start.sensitivity.label": "鼠标灵敏度",
-        "look.start.sm_alias_residency.about": "Request higher GPU residency priority for shared heaps. This may displace other resources.",
-        "look.start.sm_alias_residency.label": "Alias heap priority",
         "look.start.sm_alias_share.about": "Override the adapter's default sharing policy for overlapping memory. Auto uses the existing hardware checks.",
         "look.start.sm_alias_share.label": "Shared alias memory",
         "look.start.sm_aniso16.about": "Increase texture clarity at shallow angles. This can increase GPU load and compile new pipelines. Point and bilinear samplers stay unchanged.",

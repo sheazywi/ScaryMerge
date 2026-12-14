@@ -236,7 +236,6 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "sm_tex_block_mb", store: Store::Menu, values: &[("64", "64 MiB"), ("auto", "Auto"), ("streaming", "VODKA streaming"), ("16", "16 MiB"), ("32", "32 MiB"), ("128", "128 MiB"), ("256", "256 MiB")], first: Some("LARP_TEX_BLOCK_MB") },
     Start { key: "sm_card_reserve_mb", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("64", "64"), ("128", "128"), ("256", "256"), ("512", "512"), ("768", "768"), ("1024", "1024"), ("2048", "2048")], first: Some("LARP_CARD_RESERVE_MB") },
     Start { key: "sm_kept_mips_mb", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("0", "0"), ("128", "128"), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048"), ("4096", "4096")], first: Some("LARP_KEPT_MIPS_MB") },
-    Start { key: "sm_alias_residency", store: Store::Menu, values: &[("default", "menu.value.default"), ("high", "high")], first: Some("LARP_ALIAS_RESIDENCY") },
     Start { key: "sm_alias_share", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("0", "Disabled"), ("1", "Enabled")], first: Some("LARP_ALIAS_SHARE") },
     Start { key: "sm_views_table_trim", store: Store::Menu, values: ON_OFF, first: Some("LARP_VIEWS_TABLE_TRIM") },
     Start { key: "sm_views_table_keep", store: Store::Menu, values: &[("16384", "16384"), ("0", "0"), ("4096", "4096"), ("8192", "8192"), ("32768", "32768"), ("65536", "65536")], first: Some("LARP_VIEWS_TABLE_KEEP") },
