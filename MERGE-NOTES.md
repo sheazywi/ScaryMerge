@@ -20,7 +20,8 @@ to; both upstream push URLs are disabled.
 `larp-upstream/main` at `89090d5f` merged into the F10 build (`19ae6ff1`). larpcity wins
 wherever both do the same thing. Tests: 3,394 pass with the shader pack built from this merge and the ports below;
 two larp-gpu tests that use `loom` were skipped (the crate was not downloaded). The default
-and diagnostics builds compile. Nothing in this build has been run in the game.
+and diagnostics builds compile. The build has been started as far as its menu; it has not been
+played.
 
 **Taken from larpcity instead of ScaryMerge's own version** (the switch no longer exists):
 
@@ -61,6 +62,9 @@ page reuse, DirectStorage direct hits, record-side thread sorting, bulk core poo
 switches (`LARP_NO_VIGNETTE` and others), `LARP_F16_NATIVE`, `LARP_BARRIER_UAV` and the open
 loops of the tiled shadow programs had lost their wiring.
 
+**Exit Game** first failed to install at start: larpcity's shared script-event hook already held
+the slot. It now registers with that hook.
+
 **Staged shader packs** (`run/shader-packs`, `LARP_SHADER_PACK`) were built from the previous
 pins and are older than this code. The default folder is not affected.
 
@@ -72,7 +76,7 @@ size limit, as in larpcity's tree.
 
 ### Ported from the other forks (2026-12-14, second pass)
 
-Only self-contained pieces that fit larpcity's code. **None of this has been run in the game**,
+Only self-contained pieces that fit larpcity's code. **None of this has been played**,
 and the defaults were tested on each fork's own base, not on larpcity `89090d5f`.
 
 | From | What | Default, how to turn off |

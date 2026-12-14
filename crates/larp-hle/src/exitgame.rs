@@ -9,10 +9,10 @@
 //! window's close button does (`lifecycle::end_title`: suspended, the pipeline
 //! cache saved, then the process ends), and the scripts never get it.
 //!
-//! How: that state's enter function (slot 8 of its vtable) builds the event
-//! from the state and hands the state's hash (`+0x20`) to the script event
-//! manager. The slot gets ours, which ends the title for `EXIT_GAME` and calls
-//! the title's function for every other event (Store, Photo Mode, New Game).
+//! How: that state's enter function hands the state's hash to the script event
+//! manager, and [`crate::scriptevents`] holds its slot for every module that
+//! wants an event. Ours is registered there: it ends the title for `EXIT_GAME`,
+//! and every other event (Store, Photo Mode, New Game) reaches the title.
 //!
 //! The item itself shows only while `pause_menu.DataProvider.ExitGameVisible`
 //! is true, which a console build never sets. That binding is text in the
@@ -24,19 +24,10 @@
 //! be saved, as Save does. Those 15 bytes in memory are all that changes, and
 //! only once the slot is ours.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The BLAKE3 of game build 1.0.2.1's image, whose addresses these are.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
-const PREFERRED: usize = 0x1_4000_0000;
-/// `StateDispatchScriptEvent`'s vtable, slot 8 (RVA).
-const SLOT: usize = 0x062f_1010;
-/// The function that slot holds: builds the event and dispatches it (RVA).
-const ENTER: usize = 0x027d_d320;
-/// `push rsi; push rdi; sub rsp,38h; lea rdi,[rsp+20h]`.
-const ENTER_PROLOGUE: [u8; 11] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x8D, 0x7C, 0x24, 0x20];
-/// Where the state keeps the event's hash.
-const HASH_AT: usize = 0x20;
 /// joaat("EXIT_GAME").
 const EXIT_GAME: u32 = 0xF352_993A;
 /// The Exit item's binding as the interface file holds it: a string (`fd ff`,
@@ -51,12 +42,8 @@ const BOUND_TO: &[u8; 15] = b"SavingAvailable";
 /// in chunks of 64 KiB.
 const LOOKED_AT: usize = 0x1_0000;
 
-/// The slot is ours: the item may be shown.
+/// Our receiver is registered: the item may be shown.
 static ON: AtomicBool = AtomicBool::new(false);
-/// The title's enter function.
-static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-
-type Enter = unsafe extern "system" fn(*mut u8);
 
 /// `LARP_EXIT_GAME` (`1`/`on`, `0`/`off`), else the settings' `exit_game`; off by default.
 fn wanted() -> bool {
@@ -64,24 +51,19 @@ fn wanted() -> bool {
     matches!(text.as_deref().map(|t| t.trim().to_ascii_lowercase()).as_deref(), Some("1" | "on" | "true" | "yes"))
 }
 
-unsafe extern "system" fn entered(state: *mut u8) {
-    // SAFETY: the title calls slot 8 with its state object, which holds the hash at +0x20.
-    let hash = unsafe { state.add(HASH_AT).cast::<u32>().read_unaligned() };
-    if hash == EXIT_GAME {
-        tracing::info!("pause menu: Exit Game chosen; ending the title as its window's close button does");
-        crate::modules::lifecycle::end_title("Exit Game in the pause menu", Box::new(|| {}));
-        return;
+/// The receiver: ends the title for `EXIT_GAME`; every other event is left.
+fn takes_event(hash: u32) -> bool {
+    if hash != EXIT_GAME {
+        return false;
     }
-    // SAFETY: the function the slot held, called as the title would have.
-    unsafe { std::mem::transmute::<usize, Enter>(ORIGINAL.load(Ordering::Acquire))(state) }
+    tracing::info!("pause menu: Exit Game chosen; ending the title as its window's close button does");
+    crate::modules::lifecycle::end_title("Exit Game in the pause menu", Box::new(|| {}));
+    true
 }
 
-/// Puts [`entered`] in the slot when asked for and the image is build 1.0.2.1
-/// (`blake3_hex`, and the slot holds the expected function with its prologue).
-///
-/// # Safety
-/// `base` is the mapped, relocated title image and no title thread runs yet.
-pub unsafe fn install(blake3_hex: &str, base: usize) {
+/// Registers with the shared script-event hook when asked for and the image is
+/// build 1.0.2.1 (`blake3_hex`). Call after [`crate::scriptevents::install`].
+pub fn install(blake3_hex: &str) {
     if !wanted() {
         return;
     }
@@ -89,32 +71,13 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         tracing::warn!("pause menu: Exit Game is for game build 1.0.2.1 only; left to the title");
         return;
     }
-    let slot = (base + SLOT) as *mut usize;
-    // SAFETY: the caller's promise; both RVAs lie inside the image of this build.
-    let (held, prologue) =
-        unsafe { (slot.read_unaligned(), std::slice::from_raw_parts((base + ENTER) as *const u8, ENTER_PROLOGUE.len())) };
-    if held != base + ENTER || prologue != ENTER_PROLOGUE {
-        tracing::warn!(
-            held = format_args!("{:#x}", held.wrapping_sub(base) + PREFERRED),
-            "pause menu: the script event state differs; Exit Game is left to the title"
-        );
+    if !crate::scriptevents::installed() {
+        tracing::warn!("pause menu: the script event hook is not placed; Exit Game is left to the title");
         return;
     }
-    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
-    let mut old = 0u32;
-    // SAFETY: one pointer-sized slot of the image's read-only data.
-    if unsafe { VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) } == 0 {
-        tracing::warn!("pause menu: the script event state's slot could not be made writable; Exit Game is left to the title");
-        return;
-    }
-    ORIGINAL.store(held, Ordering::Release);
-    // SAFETY: the slot is writable now; no title thread runs yet.
-    unsafe {
-        slot.write_unaligned(entered as Enter as usize);
-        VirtualProtect(slot.cast(), 8, old, &mut old);
-    }
+    crate::scriptevents::register(takes_event);
     ON.store(true, Ordering::Release);
-    tracing::info!(slot = format_args!("{:#x}", PREFERRED + SLOT), "pause menu: Exit Game ends the title (exit_game)");
+    tracing::info!("pause menu: Exit Game ends the title (exit_game)");
 }
 
 /// Makes the Exit item bind to `SavingAvailable` when `out`, an inflated

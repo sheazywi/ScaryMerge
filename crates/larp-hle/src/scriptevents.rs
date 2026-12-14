@@ -53,6 +53,11 @@ pub fn register(receiver: Receiver) {
     receivers().push(receiver);
 }
 
+/// Whether [`install`] placed the hook: a receiver is called only then.
+pub fn installed() -> bool {
+    ORIGINAL.get().is_some()
+}
+
 /// Whether a receiver handled `hash` and the title's dispatcher is to be
 /// skipped for it.
 fn handled(hash: u32) -> bool {
