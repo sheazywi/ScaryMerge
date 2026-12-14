@@ -387,17 +387,6 @@ extern "system" fn window_proc(
     }
 }
 
-/// How a close asked of the window is logged, if `message` is one: a user close
-/// (`WM_SYSCOMMAND`/`SC_CLOSE`) or a `WM_CLOSE` to the top-level window. A child
-/// window's `WM_CLOSE` is its own.
-fn close_request(message: u32, wparam: WPARAM, top_level: bool) -> Option<&'static str> {
-    match message {
-        wm::WM_SYSCOMMAND if wparam & 0xFFF0 == wm::SC_CLOSE as usize => Some("window closed"),
-        wm::WM_CLOSE if top_level => Some("window closed (WM_CLOSE)"),
-        _ => None,
-    }
-}
-
 static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Whether final shutdown has started, including the title's suspend callbacks.
@@ -579,19 +568,6 @@ pub(crate) fn module() -> HleModule {
             hle_export!(CreateWindowExW),
             hle_export!(CreateWindowExA),
         ],
-    }
-}
-#[cfg(test)]
-mod close_tests {
-    use super::*;
-
-    #[test]
-    fn close_request_handles_sc_close_and_top_level_wm_close_only() {
-        assert_eq!(close_request(wm::WM_SYSCOMMAND, wm::SC_CLOSE as usize, false), Some("window closed"));
-        assert_eq!(close_request(wm::WM_SYSCOMMAND, (wm::SC_CLOSE as usize) | 0x4, true), Some("window closed"));
-        assert_eq!(close_request(wm::WM_CLOSE, 0, true), Some("window closed (WM_CLOSE)"));
-        assert_eq!(close_request(wm::WM_CLOSE, 0, false), None);
-        assert_eq!(close_request(wm::WM_SYSCOMMAND, wm::SC_MINIMIZE as usize, true), None);
     }
 }
 

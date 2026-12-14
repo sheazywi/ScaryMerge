@@ -1108,7 +1108,7 @@ impl Lanes {
         // Where the reads of the batch being added start in `reads` (reads
         // submitted before without their status are left where they are).
         let mut batch = before;
-        let costliest_first = |reads: &mut VecDeque<Waiting>, from: usize| {
+        let costliest_first = |reads: &mut VecDeque<(u64, QueuedRequest, Stamp, Option<Destination>)>, from: usize| {
             if oldest && reads.len() - from > 1 {
                 reads.make_contiguous()[from..]
                     .sort_by_key(|(_, r, ..)| std::cmp::Reverse(cost(r)));

@@ -88,7 +88,7 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::OwnScale) && !larp_gpu::dlss::live() => {
+            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             w => w,
@@ -373,6 +373,10 @@ fn env_with(
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::DrawScale => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::FrameWarp => match text.trim() {
+            "2" | "experimental FG" => Some(2.0),
+            _ => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
+        },
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three, 5 four, 6 five.
         Target::FrameGeneration => match text.trim() {
@@ -400,6 +404,7 @@ fn env_with(
         | Target::FilmGrain
         | Target::LensFlares
         | Target::WeatherFix
+        | Target::ExitGame
         | Target::AntiLag2 => switch_value(&text),
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
@@ -481,7 +486,8 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::DrawScale => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) | Target::DrawScale | Target::FrameWarp => names(),
+        Target::HdrTonemap { .. } => format!("{}, or a number", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
             format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", names())
@@ -494,6 +500,7 @@ fn env_values(s: &Setting) -> String {
         | Target::FilmGrain
         | Target::LensFlares
         | Target::WeatherFix
+        | Target::ExitGame
         | Target::AntiLag2 => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
         Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
@@ -551,6 +558,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
+        Target::HdrTonemap { field } => larp_gpu::tonemap::ask(field, value),
+        // Read at the start ([`chosen`]).
+        Target::ExitGame => {}
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -603,7 +613,6 @@ fn ours_status(target: Target) -> String {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::AntiLag2 => larp_gpu::antilag::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::OwnScale => larp_gpu::dlss::own_scale_status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
@@ -612,6 +621,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::HdrTonemap { .. } => larp_gpu::tonemap::status(),
         Target::Language
         | Target::FirstPerson
         | Target::Vignette
@@ -621,6 +631,7 @@ fn ours_status(target: Target) -> String {
         | Target::HdrPaperWhite
         | Target::HdrPeakNits
         | Target::Fov(_)
+        | Target::ExitGame
         | Target::Field { .. }
         | Target::OutputSize { .. }
         | Target::DrawScale => String::new(),
@@ -1265,7 +1276,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, width_at, Kind::U32) as u32,
                 read(block, height_at, Kind::U32) as u32,
             )),
-            Target::OwnScale | Target::UpscalerScale
+            Target::UpscalerScale
             | Target::Reflex
             | Target::AntiLag2
             | Target::Upscaler
@@ -1286,6 +1297,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::FrameWarp
+            | Target::ExitGame
+            | Target::HdrTonemap { .. }
             | Target::Language | Target::DrawScale => None,
         }
     }
@@ -1320,7 +1334,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                     write(block, 0x640, Kind::U32, f64::from(legacy.1));
                 }
             }
-            Target::OwnScale | Target::UpscalerScale
+            Target::UpscalerScale
             | Target::Reflex
             | Target::AntiLag2
             | Target::Upscaler
@@ -1341,6 +1355,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::FrameWarp
+            | Target::ExitGame
+            | Target::HdrTonemap { .. }
             | Target::Language | Target::DrawScale => {}
         }
     }

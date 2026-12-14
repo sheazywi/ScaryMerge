@@ -56,6 +56,7 @@ mod hooks;
 pub mod prepare;
 pub mod ps5_rumble;
 mod after;
+pub mod callhook;
 mod relocate;
 mod replay;
 pub mod resolve;

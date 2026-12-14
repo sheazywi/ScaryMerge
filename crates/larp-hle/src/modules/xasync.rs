@@ -1026,9 +1026,6 @@ pub fn XAsyncSchedule(block: *mut AsyncBlock, delay_ms: u32) -> HRESULT {
     if lock(&call.state).retiring {
         return E_INVALIDARG;
     }
-    let Some(call) = call(block) else {
-        return E_INVALIDARG;
-    };
     // SAFETY: a block in flight is valid.
     let handle = unsafe { (*block).queue };
     let Some(queue) = queue(handle) else {

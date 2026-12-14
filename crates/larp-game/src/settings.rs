@@ -30,7 +30,6 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/larp` `fsr_render_size`).
     UpscalerScale,
-    OwnScale,
     /// The driver's low latency mode (`larp_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
@@ -111,7 +110,6 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
-            Target::OwnScale => Some("2/3"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
@@ -166,7 +164,6 @@ impl Target {
             | Target::LensFlares
             | Target::Fov(_)
             | Target::Language
-            | Target::OwnScale
             | Target::FrameWarp
             | Target::ExitGame
             | Target::HdrTonemap { .. } => false,

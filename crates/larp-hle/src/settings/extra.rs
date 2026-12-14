@@ -6,6 +6,7 @@
 //! shader heap (read at the start, set by `larp nv-profile` as
 //! Administrator).
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::modules::gameinput::mouse;
@@ -23,6 +24,10 @@ pub(super) enum Store {
     InvertY,
     WheelInvert,
     VehicleAutoCenter,
+    /// `controls.ini`, by its key.
+    Controls,
+    /// Configuration beside the optional VI-Ultrawide DLL.
+    Wide,
 }
 
 /// A row backed by the menu file or the live controls store.
@@ -352,6 +357,7 @@ pub(super) fn live_now(o: &Start) -> bool {
             "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar" | "haptics_gain"
         ) || o.key.starts_with("panel_")
             || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live()),
+        Store::Controls | Store::Wide => false,
     }
 }
 
@@ -390,6 +396,83 @@ fn advisor_selection_index(o: &Start, raw: &std::ffi::OsStr) -> Option<usize> {
     }
     let want = if advisor_silenced(raw) { "0" } else { "1" };
     o.values.iter().position(|(value, _)| *value == want)
+}
+
+/// The `controls.ini` the layer reads: the first of its places that is
+/// there (as `crate::modules::gameinput` looks), else one beside larp.exe.
+fn controls_path() -> PathBuf {
+    let mut places = Vec::new();
+    if let Ok(p) = std::env::var("LARP_CONTROLS_INI")
+        && !p.trim().is_empty()
+    {
+        places.push(PathBuf::from(p.trim()));
+    }
+    let exe = std::env::current_exe().ok();
+    if let Some(root) = exe.as_deref().and_then(|e| e.parent()).and_then(|p| p.parent()) {
+        places.push(root.join("controls.ini"));
+        places.push(root.join("data").join("7952987A").join("controls.ini"));
+    }
+    let beside = exe.as_deref().and_then(|e| e.parent()).map(|b| b.join("controls.ini"));
+    places.extend(beside.clone());
+    if let Ok(cwd) = std::env::current_dir() {
+        places.push(cwd.join("controls.ini"));
+    }
+    places.into_iter().find(|p| p.is_file()).or(beside).unwrap_or_else(|| PathBuf::from("controls.ini"))
+}
+
+fn controls_value(key: &str) -> Option<String> {
+    controls_value_at(&controls_path(), key)
+}
+
+/// `key`'s value in the `controls.ini` at `path`, decoded as the game reads
+/// it (UTF-16 or a code page too).
+fn controls_value_at(path: &std::path::Path, key: &str) -> Option<String> {
+    controls_value_in(&crate::modules::gameinput::mouse::decode_controls(&std::fs::read(path).ok()?), key)
+}
+
+/// `key`'s value in a `controls.ini` text as the game reads it
+/// (`crate::modules::gameinput::mouse`): its last line, empty values and a
+/// byte order mark skipped.
+fn controls_value_in(text: &str, key: &str) -> Option<String> {
+    crate::modules::gameinput::mouse::parse_ini_text(text).remove(&key.to_ascii_lowercase())
+}
+
+/// `key = to` in `controls.ini`, its other lines kept.
+fn set_controls_value(key: &str, to: &str) -> std::io::Result<()> {
+    set_controls_value_at(&controls_path(), key, to)
+}
+
+/// `key = to` in the `controls.ini` at `path`, decoded as the game reads it
+/// (UTF-16 or a code page too). A file that is there but cannot be read is
+/// left as it is: written from nothing, it would lose every other line.
+fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io::Result<()> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => crate::modules::gameinput::mouse::decode_controls(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            tracing::warn!(path = %path.display(), %e, "controls.ini not read, so not written");
+            return Err(e);
+        }
+    };
+    let mut found = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let k = l.split([';', '#']).next().unwrap_or("").split_once('=').map(|(k, _)| k.trim().to_owned());
+            // (A byte order mark before the first key is kept, not taken as part of it.)
+            if k.is_some_and(|k| k.trim_start_matches('\u{FEFF}').eq_ignore_ascii_case(key)) {
+                found = true;
+                let bom = if l.starts_with('\u{FEFF}') { "\u{FEFF}" } else { "" };
+                format!("{bom}{key} = {to}")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        out.push(format!("{key} = {to}"));
+    }
+    std::fs::write(path, out.join("\r\n") + "\r\n")
 }
 
 /// Read the active value once for both the label and the chooser.
@@ -435,6 +518,13 @@ pub(super) fn selection(s: &State, i: usize) -> Selection {
         Store::Menu => menu::value(s, o.key)
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
             .unwrap_or_else(|| default_of(o)),
+        Store::Controls | Store::Wide => {
+            let kept = match o.store {
+                Store::Controls => controls_value(o.key),
+                _ => wide_path().ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| wide_value(&text, &o.key[3..])),
+            };
+            kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or_else(|| default_of(o))
+        }
     };
     Selection { index, custom: None }
 }
@@ -588,6 +678,19 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
             mouse::AutoCenterMode::parse(value).expect("vehicle auto-center choice"),
         )),
         Store::Menu => None,
+        Store::Wide => {
+            if let Err(error) = wide_path().and_then(|p| wide_set(&p, &o.key[3..], value)) {
+                s.menu.note = Some(format!("Could not save uw-options.ini ({error})"));
+                return;
+            }
+            None
+        }
+        Store::Controls => {
+            if let Err(e) = set_controls_value(o.key, value) {
+                println!("settings       menu: controls.ini not written ({e})");
+            }
+            None
+        }
     };
     if let Some(result) = saved {
         match result {

@@ -788,7 +788,7 @@ fn view(s: &mut State) -> View {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::selection(s, i);
                     let fixed = super::extra::fixed(i);
-                    let pending = super::extra::pending(i, at);
+                    let pending = super::extra::pending(i, at.index);
                     pending_any |= pending;
                     let values: Vec<String> = o.values.iter().map(|v| super::extra::name(v.1).to_owned()).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
