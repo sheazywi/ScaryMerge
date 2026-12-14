@@ -101,6 +101,9 @@ The shader translator changed, so the first start translates every shader again.
   (`LARP_PIPELINES_REASK` / `_CAP`) sit on code larpcity has rewritten. Its keyboard and mouse
   stack, launcher, themes and save manager were left out as before; its keyboard fixes (#378,
   #365, #380) were not checked against larpcity's controls.
+- DILIH 1.4.1's default-on VODKA set (`LARP_FAST_FP`, `LARP_VODKA_PASSES`, `LARP_MESH_EXACT`,
+  `LARP_VODKA_SHADERS`) and its change that turns loop exit and join edges on for every card:
+  they belong to its translator. Loop exit and join edges stay as larpcity has them.
 - Already in larpcity: the wait budget of the newest frame, the 64-bit vertex range check, the
   larger alias pool, the Radeon tile flags, the glass prepass skip on AMD.
 - VODKA 0.7.2-dev's large bundle, adaptive mip limit, sidecar check for its own updater.
