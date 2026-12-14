@@ -501,6 +501,10 @@ mod alias_pool_tests {
 /// console's: the most its allocator's u32 offsets hold, on the heap's
 /// 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
+/// The back-buffer bump pool's size given to the title in place of the
+/// console's (192 MiB): fits two 4K planes (double- or triple-buffered),
+/// while the waste break is NOPped so smaller resolutions do not trip it.
+const BACKBUFFER_POOL: u32 = 0x0C00_0000;
 /// The alias pool's pages given to the title in place of the console's:
 /// the most the title's count holds, since its page allocation turns the
 /// count into bytes with a 32-bit `shl 16` (4 GiB less one page). The
@@ -3685,8 +3689,6 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     unsafe {
         larp_hle::firstperson::install_view_state(base, p);
     }
-    // SAFETY: as above.
-    unsafe { larp_hle::firstperson::install_fov(base, p.finalize.rva, p.finalize.entry, p.vfov_at, p.fov_mult_at, p.zoom_x_at) };
 }
 
 /// Mip streaming's decisions as they were, for the diagnostics counts

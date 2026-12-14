@@ -18,7 +18,7 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
     let pipelines = crate::run::pipelines_dir(&cfg, &cfg.data_dir.join("settings.ini"))?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines);
     // As the game does: the replaced programs' blobs are of our code.
-    shader_replace::open().map_err(anyhow::Error::msg)?;
+    crate::open_shader_replacements()?;
     let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let done = precompile::pipelines(used_only, if_needed, jobs, || {
         if paths.is_empty() {

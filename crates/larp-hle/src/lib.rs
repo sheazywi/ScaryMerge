@@ -49,6 +49,14 @@ macro_rules! eprintln {
 }
 
 mod achievements;
+pub mod exitgame;
+/// Panic catch around our part of a hook (cnf-extras; used by `recguard`).
+pub mod hookguard;
+/// `LARP_RECSET_GUARD=report|1` (cnf-extras): the record-set 16-bit overflow guard.
+pub mod recguard;
+/// `LARP_FEED_ON_STALL=report|1` (cnf-extras): the title's watchdog fed while a wait of ours is open.
+pub mod stallfeed;
+pub use larp_gpu::vendor;
 pub mod firstperson;
 pub mod fov;
 mod host;

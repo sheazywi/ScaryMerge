@@ -175,6 +175,8 @@ pub mod cpus;
 mod drivercache;
 #[cfg_attr(feature = "diagnostics", allow(dead_code))]
 mod heapcount;
+/// The release build's counting allocator, for the binary to wrap its own in.
+pub use heapcount::Counted as HeapCounted;
 mod memline;
 mod memwatch;
 #[cfg(feature = "diagnostics")]

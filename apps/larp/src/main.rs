@@ -44,6 +44,8 @@ mod nvprofile;
 mod own_log;
 mod pieces;
 mod recommend;
+mod precompile;
+mod tintfix;
 mod run;
 mod safe_mode;
 mod shader;

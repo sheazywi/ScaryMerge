@@ -183,11 +183,6 @@ pub fn run(
     if let Some(n) = host_max_wave_from_env(std::env::var("LARP_HOST_MAX_WAVE").ok().as_deref()) {
         larp_shader::emit::set_host_max_wave(n);
     }
-    // `LARP_HOST_MIN_WAVE=32` with it: a host whose waves are all of 32 lanes (NVIDIA), where
-    // `--conservative` leaves the wave-size pin out.
-    if let Some(n) = std::env::var("LARP_HOST_MIN_WAVE").ok().and_then(|v| v.parse().ok()) {
-        larp_shader::emit::set_host_min_wave(n);
-    }
     let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
         let s = v.trim();
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
