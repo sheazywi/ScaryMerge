@@ -68,6 +68,14 @@ the slot. It now registers with that hook.
 **Staged shader packs** (`run/shader-packs`, `LARP_SHADER_PACK`) were built from the previous
 pins and are older than this code. The default folder is not affected.
 
+**Washed-out picture (fixed 2026-12-14):** with the merged pack, only part of the screen's
+lighting tiles was drawn and the right and lower parts of the picture washed out. It was there
+in the Dec 12 build too. Cause: VODKA's zero-GS tile vertex shaders (`1d7b30217b395cd8`,
+`23f70fe3863757dc`, `25ebc92075b62822`, `72c739b61097456d`, `e732a8b4bea4c0dd`) need VODKA's
+change to the program (no rectangle geometry stage, six vertices for each three), which this
+tree does not have. `scripts/scary-shaders.py` now leaves them out. Found by running the game
+with halves of the pack removed; plain larpcity's replacements were clean from the first run.
+
 **Asset policy:** larpcity's `.nix`, `.cjs`, `.envrc` and example env files are allowed.
 `crates/larp-hle/src/keymap_context_actions.tsv` and `keymap_ui_menu_contexts.tsv` are
 exceptions by path: they look game-derived, larpcity tracks them and its code includes them,

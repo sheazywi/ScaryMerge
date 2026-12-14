@@ -35,6 +35,24 @@ FIXES = [
 ]
 
 
+# Replacements that must not go in a pack without a change to the program.
+# VODKA's zero-GS tile vertex shaders write six corners a tile and need the
+# layer to leave the rectangle geometry stage out and to draw six vertices for
+# each three the title asks for. This tree does neither, so with them only a
+# part of the screen's lighting tiles is drawn (seen 2026-12-14: the right and
+# lower part of the picture washed out).
+NEEDS_PROGRAM_SUPPORT = tuple(
+    f"{name}.vertex.hlsl"
+    for name in (
+        "1d7b30217b395cd8",
+        "23f70fe3863757dc",
+        "25ebc92075b62822",
+        "72c739b61097456d",
+        "e732a8b4bea4c0dd",
+    )
+)
+
+
 def apply_fixes(out):
     for name, old, new, times in FIXES:
         path = out / name
@@ -68,7 +86,8 @@ def compile_variants(root, packs, hdr):
         for member, data in files.items():
             if member.endswith((".hlsl", ".hlsli", ".h", ".interface", ".views")):
                 (source / member).write_bytes(data)
-        shutil.copytree(hdr, base / "shaders" / "replace-hdr")
+        if hdr.is_dir():
+            shutil.copytree(hdr, base / "shaders" / "replace-hdr")
         driver = base / ("build-pack.exe" if os.name == "nt" else "build-pack")
         env = dict(os.environ, CARGO_MANIFEST_DIR=str(manifest.resolve()),
                    LARP_SHADERS_DIR=str(source.parent.resolve()))
@@ -90,20 +109,23 @@ def compile_variants(root, packs, hdr):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory for LARP_SHADERS_DIR")
-    parser.add_argument("--hdr", type=Path, default=ROOT.parent / "larp-shaders/replace-hdr")
+    parser.add_argument("--hdr", type=Path, default=ROOT.parent / "larp-shaders/replace-hdr",
+                        help="Optional folder of HDR tone mapping replacements; left out when it is not there")
     parser.add_argument("--variants", action="store_true",
                         help="Compile complete, separate fork packs with matched metadata and headers")
     args = parser.parse_args()
-    if not args.hdr.is_dir():
-        parser.error("Provide the original ScaryMerge replace-hdr folder with --hdr")
-    packs = {name: sources(revision) for name, revision in SOURCES.items()}
+    packs = {
+        name: {file: data for file, data in sources(revision).items() if file not in NEEDS_PROGRAM_SUPPORT}
+        for name, revision in SOURCES.items()
+    }
     args.output.mkdir()
     if args.variants:
         compile_variants(args.output, packs, args.hdr)
         return
     out = args.output / "replace"
     out.mkdir()
-    shutil.copytree(args.hdr, args.output / "replace-hdr")
+    if args.hdr.is_dir():
+        shutil.copytree(args.hdr, args.output / "replace-hdr")
     with (args.output / "sources.txt").open("w", encoding="utf-8") as report:
         for name, files in packs.items():
             for file in sorted(files):
