@@ -709,6 +709,7 @@ impl Module {
                         licm_loops = true;
                     }
                     changed |= pruned;
+                    changed |= self.branch_on_plain_conditions();
                     if changed {
                         dead_clean = false;
                     }
@@ -4131,6 +4132,49 @@ impl Module {
         changed
     }
 
+    /// The value an i1 `v` is the negation of (`xor v, true`).
+    fn bool_not(&self, v: V) -> Option<V> {
+        let V::Inst(xi) = v else { return None };
+        let Op::Bin(Bin::Xor, x, y) = self.insts[xi as usize].op else {
+            return None;
+        };
+        if self.int_k(y) == Some((1, 1)) {
+            Some(x)
+        } else if self.int_k(x) == Some((1, 1)) {
+            Some(y)
+        } else {
+            None
+        }
+    }
+
+    /// A branch on the negation of a condition goes on the condition, its two
+    /// ways exchanged: `br (xor c, true), a, b` is `br c, b, a`. Both forms
+    /// compute the same, but AMD's compiler (RX 7800 XT, December 2026) lost
+    /// the direct sunlight with the negated one in the shadow tile classifier
+    /// (9991e29feaa26e3e). From VODKA; iceboerg00/larp-amd 5414ec2.
+    fn branch_on_plain_conditions(&mut self) -> bool {
+        let mut changed = false;
+        for b in 0..self.blocks.len() {
+            let Some(Term::CondBr(mut c, mut t, mut f)) = self.blocks[b].term else {
+                continue;
+            };
+            if t == f {
+                continue;
+            }
+            let mut plain = false;
+            while let Some(x) = self.bool_not(c) {
+                c = x;
+                std::mem::swap(&mut t, &mut f);
+                plain = true;
+            }
+            if plain {
+                self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// [`FOLD`]: a branch on a constant goes one way. The side not taken
     /// loses the branching block's values at its joins, and so do the joins
     /// of blocks that nothing reaches any more. Returns whether a branch
@@ -6123,6 +6167,39 @@ mod tests {
             then,
             other,
         }
+    }
+
+    #[test]
+    fn branch_on_negated_condition_swaps_targets() {
+        let Diamond {
+            k: Kit { mut m, b, writes, .. },
+            x,
+            y,
+            then,
+            other,
+        } = diamond();
+        m.call(then, writes, vec![x, x]);
+        m.call(other, writes, vec![y, y]);
+        let Some(Term::CondBr(c, ..)) = m.blocks[b].term else {
+            panic!("a diamond branches");
+        };
+        let i1t = m.int(1);
+        let one = m.int_const(i1t, 1);
+        let not_c = m.bin(b, Bin::Xor, c, one);
+        m.blocks[b].term = Some(Term::CondBr(not_c, then, other));
+        assert!(m.branch_on_plain_conditions());
+        assert!(matches!(m.blocks[b].term, Some(Term::CondBr(k, t, f)) if k == c && t == other && f == then));
+        assert!(!m.branch_on_plain_conditions());
+
+        // Twice negated: the ways come back.
+        let not_not_c = m.bin(b, Bin::Xor, one, not_c);
+        m.blocks[b].term = Some(Term::CondBr(not_not_c, then, other));
+        assert!(m.branch_on_plain_conditions());
+        assert!(matches!(m.blocks[b].term, Some(Term::CondBr(k, t, f)) if k == c && t == then && f == other));
+
+        // One block both ways: left as it is.
+        m.blocks[b].term = Some(Term::CondBr(not_c, then, then));
+        assert!(!m.branch_on_plain_conditions());
     }
 
     fn stores(m: &Module, b: usize) -> Vec<Vec<V>> {
